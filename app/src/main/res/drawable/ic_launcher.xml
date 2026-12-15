@@ -1,6 +1,6 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FFD45B" android:pathData="M0,0H108V108H0Z" />
-    <path android:strokeColor="#30251D" android:strokeWidth="4" android:strokeLineJoin="round"
-        android:pathData="M27,48Q40,45 54,56Q68,45 81,48V77Q64,75 54,85Q44,75 27,77Z M54,56V85 M54,48V25 M54,39L40,29 M54,39L68,29" />
-</vector>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <background android:drawable="@color/brand_gold" />
+    <foreground android:drawable="@drawable/vidyabodh_mark" />
+    <monochrome android:drawable="@drawable/vidyabodh_mark" tools:targetApi="33" />
+</adaptive-icon>

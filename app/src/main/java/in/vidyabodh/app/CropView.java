@@ -43,7 +43,7 @@ final class CropView extends View {
     }
 
     @Override protected void onDraw(Canvas canvas) {
-        canvas.drawColor(StudyUi.INK);
+        canvas.drawColor(StudyPalette.BRAND_INK);
         paint.setStyle(Paint.Style.FILL);
         canvas.drawBitmap(image, null, bounds, paint);
         area.set(bounds.left + crop.left * bounds.width(), bounds.top + crop.top * bounds.height(),
@@ -54,7 +54,7 @@ final class CropView extends View {
         shade.addRect(area, Path.Direction.CW);
         paint.setColor(0x99000000);
         canvas.drawPath(shade, paint);
-        paint.setColor(StudyUi.SUNNY);
+        paint.setColor(StudyPalette.BRAND_GOLD);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(getResources().getDisplayMetrics().density * 2);
         canvas.drawRect(area, paint);

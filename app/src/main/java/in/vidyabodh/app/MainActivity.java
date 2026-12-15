@@ -1,9 +1,8 @@
 package in.vidyabodh.app;
 
-import static in.vidyabodh.app.StudyUi.*;
-
 import android.Manifest;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
@@ -12,7 +11,9 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.RectF;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -27,6 +28,7 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.CheckBox;
@@ -74,18 +76,20 @@ import java.util.function.Consumer;
 
 public final class MainActivity extends ComponentActivity {
     private static final int CAMERA = 101, IMAGE = 102, TEXT_FILE = 103, SPEECH = 104, MIC = 105;
-    private enum Screen { HOME, LIBRARY, REVIEW, CAPTURE, SCAN, LECTURE, LESSON, MAP, QUIZ, TEACH, SETTINGS }
+    private enum Screen { HOME, LIBRARY, REVIEW, CAPTURE, SCAN, LECTURE, LESSON, MAP, QUIZ, TEACH, SETTINGS, PROFILE }
 
     private final StudyService service = new StudyService();
     private final CaptureMedia media = new CaptureMedia();
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private StudyUi ui;
+    private StudyPalette palette;
     private LessonStore store;
     private SharedPreferences preferences;
     private ConnectionStore connectionStore;
     private LinearLayout content;
     private ScrollView scroll;
+    private FrameLayout stage;
     private Screen screen = Screen.HOME;
     private Screen settingsReturn = Screen.HOME;
     private JSONObject lesson;
@@ -98,22 +102,26 @@ public final class MainActivity extends ComponentActivity {
     private int rotation, quizIndex, quizCorrect, answer = -1;
     private boolean contrast, devanagari, ttsReady, stopped;
     private boolean rememberConnection;
+    private boolean externalFlow, playIntroOnReturn;
     private List<JSONObject> questions = new ArrayList<>();
     private long recordingStarted;
     private TextView audioStatus;
     private AudioWave waveform;
     private EditText editor;
     private TextToSpeech tts;
-    private AlertDialog busy;
+    private Dialog busy;
     private final OnBackPressedCallback inAppBack = new OnBackPressedCallback(false) {
         @Override public void handleOnBackPressed() { back(); }
     };
 
     @Override protected void onCreate(Bundle state) {
+        preferences = getSharedPreferences("study_settings", MODE_PRIVATE);
+        palette = new StudyPalette(StudyPalette.isDark(preferences.getString("appearance", "system"),
+                getResources().getConfiguration()));
+        setTheme(palette.dark ? R.style.AppThemeDark : R.style.AppTheme);
         super.onCreate(state);
         getOnBackPressedDispatcher().addCallback(this, inAppBack);
-        ui = new StudyUi(this);
-        preferences = getSharedPreferences("study_settings", MODE_PRIVATE);
+        ui = new StudyUi(this, palette);
         connectionStore = new ConnectionStore(preferences);
         draft = preferences.getString("draft", "");
         draftMethod = preferences.getString("draftMethod", "Text");
@@ -124,6 +132,10 @@ public final class MainActivity extends ComponentActivity {
             serviceKey = remembered.key;
             proxyToken = remembered.token;
             rememberConnection = true;
+        } else if (getLastCustomNonConfigurationInstance() instanceof StudyService.Access) {
+            StudyService.Access existing = (StudyService.Access) getLastCustomNonConfigurationInstance();
+            serviceKey = existing.key;
+            proxyToken = existing.token;
         }
         lectureFile = new File(getFilesDir(), "lecture-draft.aac");
         teachFile = new File(getCacheDir(), "teach-draft.aac");
@@ -137,6 +149,8 @@ public final class MainActivity extends ComponentActivity {
         }
         if (state != null) {
             screen = Screen.valueOf(state.getString("screen", Screen.HOME.name()));
+            settingsReturn = Screen.valueOf(state.getString("settingsReturn", Screen.HOME.name()));
+            externalFlow = state.getBoolean("externalFlow");
             lesson = store.find(state.getString("lesson", ""));
             conceptId = state.getString("concept", "");
             teachDraft = state.getString("teachDraft", "");
@@ -155,6 +169,18 @@ public final class MainActivity extends ComponentActivity {
             show(Screen.CAPTURE);
             loadPhoto(photoUri, false);
         } else show(screen);
+        if (state == null) {
+            if (Build.VERSION.SDK_INT >= 31) {
+                getSplashScreen().setOnExitAnimationListener(splash -> {
+                    splash.remove();
+                    playIntro();
+                });
+            } else if (stage != null) stage.post(this::playIntro);
+        }
+    }
+
+    @Override public Object onRetainCustomNonConfigurationInstance() {
+        return cloudAccess();
     }
 
     private static boolean isLessonScreen(Screen screen) {
@@ -163,6 +189,8 @@ public final class MainActivity extends ComponentActivity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putString("screen", screen.name());
+        state.putString("settingsReturn", settingsReturn.name());
+        state.putBoolean("externalFlow", externalFlow);
         if (lesson != null) state.putString("lesson", lesson.optString("id"));
         state.putString("concept", conceptId);
         state.putString("teachDraft", teachDraft.length() <= 24_000 ? teachDraft : "");
@@ -186,6 +214,29 @@ public final class MainActivity extends ComponentActivity {
         super.onStart();
         if (stopped && (screen == Screen.LECTURE || screen == Screen.TEACH)) show(screen);
         stopped = false;
+        if (playIntroOnReturn) {
+            playIntroOnReturn = false;
+            playIntro();
+        }
+    }
+
+    @Override protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        playIntroOnReturn = !externalFlow;
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (Intent.ACTION_MAIN.equals(intent.getAction()) && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+            playIntroOnReturn = false;
+            playIntro();
+        }
+    }
+
+    private void playIntro() {
+        if (stage != null && stage.getChildCount() == 1 && busy == null && !externalFlow) {
+            StudyMotion.intro(stage, stage.getChildAt(0), ui, palette);
+        }
     }
 
     @Override protected void onDestroy() {
@@ -207,11 +258,13 @@ public final class MainActivity extends ComponentActivity {
             case SCAN:
             case LECTURE: show(Screen.CAPTURE); break;
             case SETTINGS: show(settingsReturn); break;
+            case PROFILE: show(Screen.SETTINGS); break;
             default: show(Screen.HOME);
         }
     }
 
     private void show(Screen next) {
+        Screen previous = screen;
         if (next != screen) {
             if (media.recording()) finishRecording(false);
             media.stopPlayback();
@@ -225,14 +278,14 @@ public final class MainActivity extends ComponentActivity {
         waveform = null;
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-        getWindow().setStatusBarColor(IVORY);
-        getWindow().setNavigationBarColor(PAPER);
+        getWindow().setStatusBarColor(palette.background);
+        getWindow().setNavigationBarColor(palette.surface);
         WindowInsetsControllerCompat controller = new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
-        controller.setAppearanceLightStatusBars(true);
-        controller.setAppearanceLightNavigationBars(true);
+        controller.setAppearanceLightStatusBars(!palette.dark);
+        controller.setAppearanceLightNavigationBars(!palette.dark);
 
         LinearLayout root = ui.column();
-        root.setBackgroundColor(IVORY);
+        root.setBackgroundColor(palette.background);
         root.setFocusableInTouchMode(true);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
             Insets system = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
@@ -240,7 +293,7 @@ public final class MainActivity extends ComponentActivity {
             v.setPadding(system.left, system.top, system.right, Math.max(system.bottom, keyboard.bottom));
             return insets;
         });
-        boolean topLevel = next == Screen.HOME || next == Screen.CAPTURE || next == Screen.LIBRARY || next == Screen.REVIEW;
+        boolean topLevel = tabIndex(next) >= 0;
         root.addView(toolbar(topLevel));
         scroll = new ScrollView(this);
         scroll.setClipToPadding(false);
@@ -250,8 +303,10 @@ public final class MainActivity extends ComponentActivity {
         content.setPadding(ui.dp(22), ui.dp(8), ui.dp(22), ui.dp(26));
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        if (topLevel) root.addView(navigation());
-        setContentView(root);
+        if (topLevel) root.addView(navigation(previous));
+        stage = new FrameLayout(this);
+        stage.addView(root, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(stage);
         root.requestFocus();
         ViewCompat.requestApplyInsets(root);
         switch (next) {
@@ -266,6 +321,14 @@ public final class MainActivity extends ComponentActivity {
             case QUIZ: quiz(); break;
             case TEACH: teach(); break;
             case SETTINGS: settings(); break;
+            case PROFILE: profile(); break;
+        }
+        if (previous != next && StudyMotion.enabled()) {
+            int direction = tabIndex(previous) >= 0 && topLevel && tabIndex(next) < tabIndex(previous) ? -1 : 1;
+            content.setAlpha(.35f);
+            content.setTranslationX(ui.dp(12) * direction);
+            content.animate().alpha(1f).translationX(0).setDuration(210)
+                    .setInterpolator(new DecelerateInterpolator()).start();
         }
     }
 
@@ -273,9 +336,9 @@ public final class MainActivity extends ComponentActivity {
         LinearLayout bar = ui.row();
         bar.setPadding(ui.dp(20), ui.dp(5), ui.dp(16), ui.dp(4));
         if (topLevel) {
-            View book = ui.icon("book", INK, 22);
-            book.setBackground(ui.shape(SUNNY, Color.TRANSPARENT, 13));
-            bar.addView(book, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)));
+            View mark = ui.brandMark();
+            mark.setBackground(ui.shape(palette.gold, Color.TRANSPARENT, 13));
+            bar.addView(mark, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)));
             TextView brand = ui.display("VidyaBodh", 24);
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
             p.leftMargin = ui.dp(11);
@@ -286,7 +349,7 @@ public final class MainActivity extends ComponentActivity {
             }));
         } else {
             bar.addView(iconButton("back", "Go back", this::back));
-            TextView brand = ui.text("VidyaBodh", 16, INK, true);
+            TextView brand = ui.text("VidyaBodh", 16, palette.text, true);
             bar.addView(brand);
         }
         return bar;
@@ -296,20 +359,55 @@ public final class MainActivity extends ComponentActivity {
         FrameLayout frame = new FrameLayout(this);
         frame.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
         frame.setContentDescription(description);
-        frame.addView(ui.icon(icon, INK, 22), new FrameLayout.LayoutParams(-1, -1));
-        ui.clickable(frame, IVORY, Color.TRANSPARENT, 14, action);
+        frame.addView(ui.icon(icon, palette.text, 22), new FrameLayout.LayoutParams(-1, -1));
+        ui.clickable(frame, palette.background, Color.TRANSPARENT, 14, action);
         return frame;
     }
 
-    private View navigation() {
+    private static int tabIndex(Screen value) {
+        switch (value) {
+            case HOME: return 0;
+            case CAPTURE: return 1;
+            case LIBRARY: return 2;
+            case REVIEW: return 3;
+            default: return -1;
+        }
+    }
+
+    private View navigation(Screen previous) {
+        FrameLayout bar = new FrameLayout(this);
+        bar.setBackgroundColor(palette.surface);
+        View pill = new View(this);
+        pill.setBackground(ui.shape(palette.gold, Color.TRANSPARENT, 14));
+        pill.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(ui.dp(49), ui.dp(30));
+        position.topMargin = ui.dp(6);
+        bar.addView(pill, position);
         LinearLayout nav = ui.row();
-        nav.setBackgroundColor(PAPER);
         nav.setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(7));
         navItem(nav, Screen.HOME, "home", "Home");
         navItem(nav, Screen.CAPTURE, "scan", "Capture");
-        navItem(nav, Screen.LIBRARY, "book", "Library");
+        navItem(nav, Screen.LIBRARY, "library", "Library");
         navItem(nav, Screen.REVIEW, "review", "Revision");
-        return nav;
+        bar.addView(nav, new FrameLayout.LayoutParams(-1, -2));
+        int nextIndex = tabIndex(screen);
+        int previousIndex = tabIndex(previous);
+        pill.setVisibility(View.INVISIBLE);
+        nav.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            View next = nav.getChildAt(nextIndex);
+            float end = next.getLeft() + next.getWidth() / 2f - pill.getWidth() / 2f;
+            if (pill.getVisibility() == View.INVISIBLE && previousIndex >= 0
+                    && previousIndex != nextIndex && StudyMotion.enabled()) {
+                View origin = nav.getChildAt(previousIndex);
+                pill.setX(origin.getLeft() + origin.getWidth() / 2f - pill.getWidth() / 2f);
+                pill.setVisibility(View.VISIBLE);
+                pill.animate().x(end).setDuration(290).setInterpolator(new DecelerateInterpolator(1.5f)).start();
+            } else {
+                pill.setX(end);
+                pill.setVisibility(View.VISIBLE);
+            }
+        });
+        return bar;
     }
 
     private void navItem(LinearLayout nav, Screen tab, String icon, String title) {
@@ -317,30 +415,31 @@ public final class MainActivity extends ComponentActivity {
         LinearLayout item = ui.column();
         item.setGravity(Gravity.CENTER);
         item.setMinimumHeight(ui.dp(54));
-        View mark = ui.icon(icon, active ? INK : MUTED, 20);
-        if (active) mark.setBackground(ui.shape(SUNNY, Color.TRANSPARENT, 14));
+        View mark = ui.icon(icon, active ? StudyPalette.BRAND_INK : palette.secondary, 20);
         item.addView(mark, new LinearLayout.LayoutParams(ui.dp(46), ui.dp(28)));
-        TextView label = ui.text(title, 11, active ? INK : MUTED, active);
+        TextView label = ui.text(title, 11, active ? palette.text : palette.secondary, active);
         label.setGravity(Gravity.CENTER);
         label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         item.addView(label);
         item.setContentDescription(title);
         item.setSelected(active);
-        ui.clickable(item, PAPER, Color.TRANSPARENT, 14, () -> show(tab));
+        ui.clickable(item, Color.TRANSPARENT, Color.TRANSPARENT, 14, () -> show(tab));
         nav.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
     }
 
     private void home() {
-        page("Learn it for real.", "Capture what you studied. Find what needs practice.");
+        String name = preferences.getString("profileName", "").trim();
+        String title = name.isEmpty() ? "Learn it for real." : "Welcome, " + name.split("\\s+", 2)[0];
+        page(title, "Capture what you studied. Find what needs practice.");
         FrameLayout hero = new FrameLayout(this);
-        hero.setBackground(ui.shape(PEACH, Color.TRANSPARENT, 25));
+        hero.setBackground(ui.shape(palette.tint, Color.TRANSPARENT, 25));
         hero.setClipToOutline(true);
         hero.addView(ui.heroArt(), new FrameLayout.LayoutParams(-1, ui.dp(146)));
         LinearLayout copy = ui.column();
         copy.setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(18));
         TextView heroTitle = ui.display("From notes\nto understanding", 29);
         ui.add(copy, heroTitle, 0);
-        TextView primary = ui.action("Capture study material  →", SUNNY, () -> show(Screen.CAPTURE));
+        TextView primary = ui.action("Capture study material  →", palette.gold, () -> show(Screen.CAPTURE));
         LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(-2, -2);
         action.topMargin = ui.dp(16);
         copy.addView(primary, action);
@@ -360,7 +459,7 @@ public final class MainActivity extends ComponentActivity {
             heading(content, "Continue studying", 23);
             JSONObject last = store.lessons.get(0);
             ui.add(content, lessonRow(last.optString("title"), last.optString("subject"), () -> open(last)), 9);
-            if (dueCount() > 0) ui.add(content, ui.action("Open your revision plan", SUNNY, () -> show(Screen.REVIEW)), 12);
+            if (dueCount() > 0) ui.add(content, ui.action("Open your revision plan", palette.gold, () -> show(Screen.REVIEW)), 12);
         }
     }
 
@@ -368,42 +467,42 @@ public final class MainActivity extends ComponentActivity {
         TextView heading = ui.display(title, 34);
         ViewCompat.setAccessibilityHeading(heading, true);
         ui.add(content, heading, 2);
-        if (!subtitle.isEmpty()) ui.add(content, ui.text(subtitle, 15, MUTED, false), 5);
+        if (!subtitle.isEmpty()) ui.add(content, ui.text(subtitle, 15, palette.secondary, false), 5);
     }
 
     private void heading(LinearLayout parent, String title, int top) {
-        TextView heading = ui.text(title, 19, INK, true);
+        TextView heading = ui.text(title, 19, palette.text, true);
         ViewCompat.setAccessibilityHeading(heading, true);
         ui.add(parent, heading, top);
     }
 
     private void paragraph(LinearLayout parent, String message, int top) {
-        ui.add(parent, ui.text(message, 15, MUTED, false), top);
+        ui.add(parent, ui.text(message, 15, palette.secondary, false), top);
     }
 
     private LinearLayout tile(String icon, String title, String subtitle, Runnable action) {
-        LinearLayout tile = ui.surface(PAPER, LINE, 13);
-        View mark = ui.icon(icon, ACCENT, 21);
-        mark.setBackground(ui.shape(PEACH, Color.TRANSPARENT, 11));
+        LinearLayout tile = ui.surface(palette.surface, palette.outline, 13);
+        View mark = ui.icon(icon, palette.accent, 21);
+        mark.setBackground(ui.shape(palette.tint, Color.TRANSPARENT, 11));
         tile.addView(mark, new LinearLayout.LayoutParams(ui.dp(36), ui.dp(36)));
-        ui.add(tile, ui.text(title, 15, INK, true), 8);
-        ui.add(tile, ui.text(subtitle, 12, MUTED, false), 2);
-        ui.clickable(tile, PAPER, LINE, 18, action);
+        ui.add(tile, ui.text(title, 15, palette.text, true), 8);
+        ui.add(tile, ui.text(subtitle, 12, palette.secondary, false), 2);
+        ui.clickable(tile, palette.surface, palette.outline, 18, action);
         return tile;
     }
 
     private View lessonRow(String title, String subtitle, Runnable action) {
         LinearLayout row = ui.row();
         row.setPadding(ui.dp(13), ui.dp(11), ui.dp(12), ui.dp(11));
-        View book = ui.icon("book", ACCENT, 21);
-        book.setBackground(ui.shape(PEACH, Color.TRANSPARENT, 11));
-        row.addView(book, new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
+        View document = ui.icon("document", palette.accent, 21);
+        document.setBackground(ui.shape(palette.tint, Color.TRANSPARENT, 11));
+        row.addView(document, new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
         LinearLayout words = ui.column();
-        ui.add(words, ui.text(title, 16, INK, true), 0);
-        ui.add(words, ui.text(subtitle, 12, MUTED, false), 2);
+        ui.add(words, ui.text(title, 16, palette.text, true), 0);
+        ui.add(words, ui.text(subtitle, 12, palette.secondary, false), 2);
         ui.weight(row, words, 11);
-        row.addView(ui.icon("arrow", ACCENT, 17), new LinearLayout.LayoutParams(ui.dp(25), ui.dp(26)));
-        ui.clickable(row, PAPER, LINE, 17, action);
+        row.addView(ui.icon("arrow", palette.accent, 17), new LinearLayout.LayoutParams(ui.dp(25), ui.dp(26)));
+        ui.clickable(row, palette.surface, palette.outline, 17, action);
         return row;
     }
 
@@ -414,8 +513,8 @@ public final class MainActivity extends ComponentActivity {
             ui.add(content, lessonRow(item.optString("title"), item.optString("subject") + " · "
                     + LessonStore.items(item, "concepts").size() + " concepts", () -> open(item)), 12);
         }
-        if (sample() == null) ui.add(content, ui.action("Open sample lesson", SUNNY, this::loadSample), 19);
-        ui.add(content, ui.action("Capture a new lesson", PAPER, () -> show(Screen.CAPTURE)), 10);
+        if (sample() == null) ui.add(content, ui.action("Open sample lesson", palette.gold, this::loadSample), 19);
+        ui.add(content, ui.action("Capture a new lesson", palette.surface, () -> show(Screen.CAPTURE)), 10);
     }
 
     private JSONObject sample() {
@@ -429,7 +528,7 @@ public final class MainActivity extends ComponentActivity {
             open(existing);
             return;
         }
-        run("Opening sample lesson…", () -> {
+        run(StudyMotion.Work.OPEN, () -> {
             try (InputStream in = getAssets().open("sample_lesson.json")) {
                 return new JSONObject(new String(StudyService.read(in, 64_000), StandardCharsets.UTF_8));
             }
@@ -453,9 +552,9 @@ public final class MainActivity extends ComponentActivity {
         editor = ui.field("Paste notes or review extracted text", draft, 5);
         watch(editor, value -> updateDraft(value, draftMethod));
         ui.add(content, editor, 9);
-        ui.add(content, ui.action("Import a text file", PAPER, () -> filePicker("text/*", TEXT_FILE)), 9);
-        ui.add(content, ui.action("Generate study guide", SUNNY, () -> generateGuide(true)), 13);
-        ui.add(content, ui.action("Create on device", PAPER, () -> generateGuide(false)), 8);
+        ui.add(content, ui.action("Import a text file", palette.surface, () -> filePicker("text/*", TEXT_FILE)), 9);
+        ui.add(content, ui.action("Generate study guide", palette.gold, () -> generateGuide(true)), 13);
+        ui.add(content, ui.action("Create on device", palette.surface, () -> generateGuide(false)), 8);
     }
 
     private void updateDraft(String value, String method) {
@@ -481,7 +580,7 @@ public final class MainActivity extends ComponentActivity {
             return;
         }
         if (cloud && !hasCloud()) return;
-        Runnable generate = () -> run(cloud ? "Preparing your study guide…" : "Organizing your notes…",
+        Runnable generate = () -> run(StudyMotion.Work.GUIDE,
                 () -> cloud ? service.generate(cloudAccess(), source) : StudyService.offlineGuide(source),
                 guide -> saveLesson(guide, source, method, true));
         if (cloud) consent("Generate a study guide", "The reviewed text will be sent for processing.", generate);
@@ -527,7 +626,7 @@ public final class MainActivity extends ComponentActivity {
                     .putExtra(MediaStore.EXTRA_OUTPUT, output)
                     .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             camera.setClipData(ClipData.newRawUri("Photo", output));
-            startActivityForResult(camera, CAMERA);
+            launchExternal(camera, CAMERA);
         } catch (ActivityNotFoundException error) {
             notice("No camera app is available. Choose an image from the gallery.");
         } catch (IOException | IllegalArgumentException error) {
@@ -537,7 +636,7 @@ public final class MainActivity extends ComponentActivity {
 
     private void filePicker(String mime, int request) {
         try {
-            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            launchExternal(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType(mime), request);
         } catch (ActivityNotFoundException e) {
             notice("Android could not open the file picker.");
@@ -546,6 +645,7 @@ public final class MainActivity extends ComponentActivity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        externalFlow = false;
         if (result != RESULT_OK) {
             if (request == CAMERA && cameraFile != null && cameraFile.length() == 0) cameraFile.delete();
             return;
@@ -560,7 +660,7 @@ public final class MainActivity extends ComponentActivity {
                 if (uri != null) loadPhoto(uri, true);
                 break;
             case TEXT_FILE:
-                if (uri != null) run("Reading text file…", () -> {
+                if (uri != null) run(StudyMotion.Work.OPEN, () -> {
                     try (InputStream in = getContentResolver().openInputStream(uri)) {
                         if (in == null) throw new IOException("Could not open the text file.");
                         String text = new String(StudyService.read(in, 96_000), StandardCharsets.UTF_8)
@@ -584,8 +684,18 @@ public final class MainActivity extends ComponentActivity {
         }
     }
 
+    private void launchExternal(Intent intent, int request) {
+        externalFlow = true;
+        try {
+            startActivityForResult(intent, request);
+        } catch (RuntimeException error) {
+            externalFlow = false;
+            throw error;
+        }
+    }
+
     private void loadPhoto(Uri uri, boolean reset) {
-        run("Opening image…", () -> CaptureMedia.openImage(this, uri), image -> {
+        run(StudyMotion.Work.IMAGE, () -> CaptureMedia.openImage(this, uri), image -> {
             photo = image;
             photoUri = uri;
             if (reset) {
@@ -601,7 +711,7 @@ public final class MainActivity extends ComponentActivity {
         Bitmap image = photo;
         int angle = rotation;
         boolean enhance = contrast;
-        run("Preparing image…", () -> CaptureMedia.adjust(image, angle, enhance), adjusted -> {
+        run(StudyMotion.Work.IMAGE, () -> CaptureMedia.adjust(image, angle, enhance), adjusted -> {
             preview = adjusted;
             if (openScreen || screen == Screen.SCAN) show(Screen.SCAN);
         });
@@ -610,38 +720,38 @@ public final class MainActivity extends ComponentActivity {
     private void scanner() {
         page("Scan notes", "Turn the page upright and enhance faint text before reading.");
         if (preview == null) {
-            ui.add(content, ui.action("Choose image", SUNNY, this::scanOptions), 15);
+            ui.add(content, ui.action("Choose image", palette.gold, this::scanOptions), 15);
             return;
         }
         ImageView image = new ImageView(this);
         image.setImageBitmap(preview);
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        image.setBackground(ui.shape(INK, Color.TRANSPARENT, 18));
+        image.setBackground(ui.shape(StudyPalette.BRAND_INK, Color.TRANSPARENT, 18));
         image.setClipToOutline(true);
         image.setContentDescription("Study page preview");
         LinearLayout.LayoutParams photoSize = new LinearLayout.LayoutParams(-1, ui.dp(270));
         photoSize.topMargin = ui.dp(14);
         content.addView(image, photoSize);
         LinearLayout imageTools = ui.row();
-        ui.weight(imageTools, ui.action("Rotate 90°", PAPER, () -> {
+        ui.weight(imageTools, ui.action("Rotate 90°", palette.surface, () -> {
             rotation = (rotation + 90) % 360;
             refreshPreview(false);
         }), 0);
-        ui.weight(imageTools, ui.action(contrast ? "Contrast on" : "Enhance contrast", contrast ? PEACH : PAPER, () -> {
+        ui.weight(imageTools, ui.action(contrast ? "Contrast on" : "Enhance contrast", contrast ? palette.tint : palette.surface, () -> {
             contrast = !contrast;
             refreshPreview(false);
         }), 8);
         ui.add(content, imageTools, 9);
-        ui.add(content, ui.action("Crop page", PAPER, this::cropPhoto), 8);
-        ui.add(content, ui.action(devanagari ? "Script · Devanagari" : "Script · Latin", PAPER, () ->
+        ui.add(content, ui.action("Crop page", palette.surface, this::cropPhoto), 8);
+        ui.add(content, ui.action(devanagari ? "Script · Devanagari" : "Script · Latin", palette.surface, () ->
                 new AlertDialog.Builder(this).setTitle("Text script").setSingleChoiceItems(
                         new String[]{"Latin", "Devanagari"}, devanagari ? 1 : 0, (dialog, choice) -> {
                             devanagari = choice == 1;
                             dialog.dismiss();
                             show(Screen.SCAN);
                         }).show()), 8);
-        ui.add(content, ui.action("Read text from image", SUNNY, this::recognize), 10);
-        ui.add(content, ui.action("Choose a different photo", PAPER, this::scanOptions), 7);
+        ui.add(content, ui.action("Read text from image", palette.gold, this::recognize), 10);
+        ui.add(content, ui.action("Choose a different photo", palette.surface, this::scanOptions), 7);
     }
 
     private void cropPhoto() {
@@ -651,13 +761,13 @@ public final class MainActivity extends ComponentActivity {
         CropView crop = new CropView(this, preview);
         controls.addView(crop, new LinearLayout.LayoutParams(-1, ui.dp(270)));
         paragraph(controls, "Drag the corners to include just the text you want.", 6);
-        ui.add(controls, ui.action("Select full image", PAPER, crop::fullFrame), 6);
+        ui.add(controls, ui.action("Select full image", palette.surface, crop::fullFrame), 6);
         new AlertDialog.Builder(this).setTitle("Crop page").setView(controls)
                 .setNegativeButton("Cancel", null).setPositiveButton("Apply crop", (d, w) -> {
                     RectF box = crop.selection();
                     Bitmap base = photo;
                     int angle = rotation;
-                    run("Cropping page…", () -> {
+                    run(StudyMotion.Work.IMAGE, () -> {
                         Bitmap upright = CaptureMedia.adjust(base, angle, false);
                         int x = Math.round(box.left * upright.getWidth());
                         int y = Math.round(box.top * upright.getHeight());
@@ -680,7 +790,7 @@ public final class MainActivity extends ComponentActivity {
 
     private void recognize() {
         if (busy != null || preview == null) return;
-        waitFor("Reading the page on this device…");
+        waitFor(StudyMotion.Work.SCAN);
         TextRecognizer recognizer = devanagari
                 ? TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build())
                 : TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
@@ -736,16 +846,16 @@ public final class MainActivity extends ComponentActivity {
         page("Record lecture", "Record with permission. Review the audio before sending it for transcription.");
         audioPanel(lectureFile, "Lecture recording");
         if (validAudio(lectureFile) && !media.recording()) {
-            ui.add(content, ui.action("Transcribe recording", SUNNY, () -> transcribe(false)), 11);
+            ui.add(content, ui.action("Transcribe recording", palette.gold, () -> transcribe(false)), 11);
         }
-        ui.add(content, ui.action("Dictate a short note", PAPER, this::dictate), 8);
+        ui.add(content, ui.action("Dictate a short note", palette.surface, this::dictate), 8);
     }
 
     private void audioPanel(File file, String title) {
-        LinearLayout panel = ui.surface(PEACH, Color.TRANSPARENT, 15);
+        LinearLayout panel = ui.surface(palette.tint, Color.TRANSPARENT, 15);
         heading(panel, title, 0);
         audioStatus = ui.text(media.recording() ? "Recording · 00:00" : validAudio(file) ? "Recording ready" : "Ready to record",
-                14, ACCENT, true);
+                14, palette.accent, true);
         audioStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.add(panel, audioStatus, 4);
         if (media.recording()) {
@@ -754,9 +864,9 @@ public final class MainActivity extends ComponentActivity {
         }
         LinearLayout actions = ui.row();
         ui.weight(actions, ui.action(media.recording() ? "Stop recording" : validAudio(file) ? "Record again" : "Start recording",
-                SUNNY, this::recordAction), 0);
+                palette.gold, this::recordAction), 0);
         if (validAudio(file) && !media.recording()) {
-            ui.weight(actions, ui.action(media.playing() ? "Stop playback" : "Play recording", PAPER,
+            ui.weight(actions, ui.action(media.playing() ? "Stop playback" : "Play recording", palette.surface,
                     () -> playback(file)), 8);
         }
         ui.add(panel, actions, 10);
@@ -837,7 +947,7 @@ public final class MainActivity extends ComponentActivity {
             super(MainActivity.this);
             paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
             paint.setStrokeWidth(ui.dp(3));
-            paint.setColor(ORANGE);
+            paint.setColor(palette.orange);
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
 
@@ -904,7 +1014,7 @@ public final class MainActivity extends ComponentActivity {
         if (!hasCloud()) return;
         File file = teachBack ? teachFile : lectureFile;
         consent("Transcribe recording", "This recording will be sent for transcription. Continue only with permission from everyone recorded.",
-                () -> run("Transcribing the recording…", () -> service.transcribe(cloudAccess(), file), value -> {
+                () -> run(StudyMotion.Work.AUDIO, () -> service.transcribe(cloudAccess(), file), value -> {
                     if (!teachBack) acceptText(value, "Lecture");
                     else {
                         teachDraft = value.length() > StudyService.MAX_SOURCE ? value.substring(0, StudyService.MAX_SOURCE) : value;
@@ -920,7 +1030,7 @@ public final class MainActivity extends ComponentActivity {
                     .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                     .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                     .putExtra(RecognizerIntent.EXTRA_PROMPT, "Explain in your own words");
-            startActivityForResult(speech, SPEECH);
+            launchExternal(speech, SPEECH);
         } catch (ActivityNotFoundException error) {
             notice("This phone has no dictation service. You can record or type your response.");
         }
@@ -931,26 +1041,26 @@ public final class MainActivity extends ComponentActivity {
         List<JSONObject> concepts = LessonStore.items(lesson, "concepts");
         int mastered = 0;
         for (JSONObject item : concepts) if (LessonStore.mastery(lesson, item.optString("id")) >= 80) mastered++;
-        LinearLayout progress = ui.surface(PEACH, Color.TRANSPARENT, 15);
-        ui.add(progress, ui.text(mastered + " of " + concepts.size() + " concepts mastered", 16, INK, true), 0);
+        LinearLayout progress = ui.surface(palette.tint, Color.TRANSPARENT, 15);
+        ui.add(progress, ui.text(mastered + " of " + concepts.size() + " concepts mastered", 16, palette.text, true), 0);
         ui.add(progress, progressBar(concepts.isEmpty() ? 0 : 100 * mastered / concepts.size()), 9);
         ui.add(content, progress, 16);
         LinearLayout quick = ui.row();
-        ui.weight(quick, ui.action("Knowledge map", PAPER, () -> show(Screen.MAP)), 0);
-        ui.weight(quick, ui.action("Start adaptive quiz", SUNNY, () -> startQuiz("")), 8);
+        ui.weight(quick, ui.action("Knowledge map", palette.surface, () -> show(Screen.MAP)), 0);
+        ui.weight(quick, ui.action("Start adaptive quiz", palette.gold, () -> startQuiz("")), 8);
         ui.add(content, quick, 11);
-        ui.add(content, ui.action("Teach-Back", PEACH, this::chooseTeach), 8);
+        ui.add(content, ui.action("Teach-Back", palette.tint, this::chooseTeach), 8);
 
-        LinearLayout overview = ui.surface(PAPER, LINE, 15);
+        LinearLayout overview = ui.surface(palette.surface, palette.outline, 15);
         heading(overview, "Study notes", 0);
         paragraph(overview, lesson.optString("overview"), 7);
-        ui.add(overview, ui.action("Read aloud", PAPER, () -> speak(lesson.optString("overview"))), 9);
-        ui.add(overview, ui.action("View original source", PAPER, this::source), 7);
+        ui.add(overview, ui.action("Read aloud", palette.surface, () -> speak(lesson.optString("overview"))), 9);
+        ui.add(overview, ui.action("View original source", palette.surface, this::source), 7);
         String recording = lesson.optString("recording");
         if (recording.matches("lecture-[0-9]+\\.aac")) {
             File file = new File(getFilesDir(), recording);
             if (validAudio(file)) ui.add(overview, ui.action(media.playing() ? "Stop playback" : "Play lecture recording",
-                    PAPER, () -> playback(file)), 7);
+                    palette.surface, () -> playback(file)), 7);
         }
         ui.add(content, overview, 14);
     }
@@ -959,14 +1069,14 @@ public final class MainActivity extends ComponentActivity {
         ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(100);
         bar.setProgress(progress);
-        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(palette.accent));
         return bar;
     }
 
     private void source() {
         String text = lesson.optString("source");
         ScrollView scroll = new ScrollView(this);
-        TextView source = ui.text(text, 15, INK, false);
+        TextView source = ui.text(text, 15, palette.text, false);
         source.setTextIsSelectable(true);
         source.setPadding(ui.dp(23), ui.dp(8), ui.dp(23), ui.dp(10));
         scroll.addView(source);
@@ -1008,7 +1118,7 @@ public final class MainActivity extends ComponentActivity {
     private void map() {
         page("Knowledge map", lesson.optString("title"));
         List<JSONObject> concepts = LessonStore.items(lesson, "concepts");
-        LinearLayout graph = ui.surface(PAPER, LINE, 13);
+        LinearLayout graph = ui.surface(palette.surface, palette.outline, 13);
         List<JSONObject> remaining = new ArrayList<>(concepts);
         List<String> displayed = new ArrayList<>();
         while (!remaining.isEmpty()) {
@@ -1023,7 +1133,7 @@ public final class MainActivity extends ComponentActivity {
             }
             if (level.isEmpty()) level.addAll(remaining);
             if (!displayed.isEmpty()) {
-                TextView arrow = ui.text("↓", 16, ACCENT, true);
+                TextView arrow = ui.text("↓", 16, palette.accent, true);
                 arrow.setGravity(Gravity.CENTER);
                 ui.add(graph, arrow, 2);
             }
@@ -1035,12 +1145,12 @@ public final class MainActivity extends ComponentActivity {
                     String id = concept.optString("id");
                     displayed.add(id);
                     int score = LessonStore.mastery(lesson, id);
-                    LinearLayout node = ui.surface(score >= 80 ? MINT : score >= 0 && score < 70 ? PEACH : IVORY,
-                            LINE, 11);
-                    ui.add(node, ui.text(concept.optString("title"), 14, INK, true), 0);
-                    ui.add(node, ui.text(masteryLabel(score), 12, score >= 80 ? GREEN : ACCENT, true), 3);
-                    ui.clickable(node, score >= 80 ? MINT : score >= 0 && score < 70 ? PEACH : IVORY,
-                            LINE, 13, () -> conceptDetails(lesson, concept));
+                    LinearLayout node = ui.surface(score >= 80 ? palette.successSurface : score >= 0 && score < 70 ? palette.tint : palette.background,
+                            palette.outline, 11);
+                    ui.add(node, ui.text(concept.optString("title"), 14, palette.text, true), 0);
+                    ui.add(node, ui.text(masteryLabel(score), 12, score >= 80 ? palette.success : palette.accent, true), 3);
+                    ui.clickable(node, score >= 80 ? palette.successSurface : score >= 0 && score < 70 ? palette.tint : palette.background,
+                            palette.outline, 13, () -> conceptDetails(lesson, concept));
                     ui.weight(row, node, j == i ? 0 : 8);
                 }
                 ui.add(graph, row, 6);
@@ -1127,12 +1237,12 @@ public final class MainActivity extends ComponentActivity {
     private void quiz() {
         if (quizIndex >= questions.size()) {
             page("Practice complete", lesson.optString("title"));
-            LinearLayout result = ui.surface(PEACH, Color.TRANSPARENT, 20);
+            LinearLayout result = ui.surface(palette.tint, Color.TRANSPARENT, 20);
             ui.add(result, ui.display(quizCorrect + " / " + questions.size(), 44), 0);
             paragraph(result, "Correct answers", 0);
             ui.add(content, result, 15);
-            ui.add(content, ui.action("Open revision plan", SUNNY, () -> show(Screen.REVIEW)), 13);
-            ui.add(content, ui.action("Back to lesson", PAPER, () -> show(Screen.LESSON)), 8);
+            ui.add(content, ui.action("Open revision plan", palette.gold, () -> show(Screen.REVIEW)), 13);
+            ui.add(content, ui.action("Back to lesson", palette.surface, () -> show(Screen.LESSON)), 8);
             return;
         }
         JSONObject question = questions.get(quizIndex);
@@ -1140,36 +1250,36 @@ public final class MainActivity extends ComponentActivity {
         JSONObject concept = LessonStore.concept(lesson, id);
         page("Adaptive quiz", "Question " + (quizIndex + 1) + " of " + questions.size() + " · " + concept.optString("title"));
         ui.add(content, progressBar((quizIndex + (answer < 0 ? 0 : 1)) * 100 / questions.size()), 11);
-        LinearLayout prompt = ui.surface(PAPER, LINE, 15);
-        ui.add(prompt, ui.text(question.optString("prompt"), 20, INK, true), 0);
+        LinearLayout prompt = ui.surface(palette.surface, palette.outline, 15);
+        ui.add(prompt, ui.text(question.optString("prompt"), 20, palette.text, true), 0);
         ui.add(content, prompt, 13);
         JSONArray choices = question.optJSONArray("choices");
         int correct = question.optInt("answer");
         for (int i = 0; choices != null && i < choices.length(); i++) {
             int index = i;
             String prefix = String.valueOf((char) ('A' + i)) + "   ";
-            int fill = answer < 0 ? PAPER : i == correct ? MINT : i == answer ? PEACH : PAPER;
+            int fill = answer < 0 ? palette.surface : i == correct ? palette.successSurface : i == answer ? palette.tint : palette.surface;
             TextView option = ui.action(prefix + choices.optString(i), fill, () -> answerQuestion(id, index, correct));
             option.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             if (answer >= 0) option.setEnabled(false);
             ui.add(content, option, 8);
         }
         if (answer >= 0) {
-            LinearLayout feedback = ui.surface(answer == correct ? MINT : PEACH, Color.TRANSPARENT, 15);
+            LinearLayout feedback = ui.surface(answer == correct ? palette.successSurface : palette.tint, Color.TRANSPARENT, 15);
             heading(feedback, answer == correct ? "Correct" : "Take another look", 0);
             paragraph(feedback, question.optString("explanation"), 4);
             if (answer != correct) {
                 for (JSONObject gap : LessonStore.gaps(lesson, concept)) {
-                    ui.add(feedback, ui.action("Review " + gap.optString("title"), PAPER, () -> conceptDetails(lesson, gap)), 7);
+                    ui.add(feedback, ui.action("Review " + gap.optString("title"), palette.surface, () -> conceptDetails(lesson, gap)), 7);
                 }
             }
             ui.add(content, feedback, 10);
-            ui.add(content, ui.action(quizIndex + 1 == questions.size() ? "Finish practice" : "Next question", SUNNY, () -> {
+            ui.add(content, ui.action(quizIndex + 1 == questions.size() ? "Finish practice" : "Next question", palette.gold, () -> {
                 quizIndex++;
                 answer = -1;
                 show(Screen.QUIZ);
             }), 10);
-            if (answer != correct) ui.add(content, ui.action("See revision plan", PAPER, () -> show(Screen.REVIEW)), 8);
+            if (answer != correct) ui.add(content, ui.action("See revision plan", palette.surface, () -> show(Screen.REVIEW)), 8);
         }
     }
 
@@ -1209,13 +1319,16 @@ public final class MainActivity extends ComponentActivity {
     private void review() {
         page("Revision plan", "Revisit weak concepts and build the foundations they depend on.");
         if (store.lessons.isEmpty()) {
-            ui.add(content, ui.action("Start with a sample lesson", SUNNY, this::loadSample), 15);
+            ui.add(content, ui.action("Start with a sample lesson", palette.gold, this::loadSample), 15);
             return;
         }
-        LinearLayout due = ui.surface(SUNNY, Color.TRANSPARENT, 15);
+        LinearLayout due = ui.surface(palette.gold, Color.TRANSPARENT, 15);
         int count = dueCount();
-        ui.add(due, ui.display(count == 1 ? "1 concept due" : count + " concepts due", 26), 0);
-        paragraph(due, count == 0 ? "Practise any concept to start a schedule." : "Start with a prerequisite if one is suggested.", 4);
+        TextView dueTitle = ui.display(count == 1 ? "1 concept due" : count + " concepts due", 26);
+        dueTitle.setTextColor(StudyPalette.BRAND_INK);
+        ui.add(due, dueTitle, 0);
+        ui.add(due, ui.text(count == 0 ? "Practise any concept to start a schedule."
+                : "Start with a prerequisite if one is suggested.", 15, StudyPalette.BRAND_INK, false), 4);
         ui.add(content, due, 14);
         for (JSONObject parent : store.lessons) {
             heading(content, parent.optString("title"), 19);
@@ -1256,18 +1369,18 @@ public final class MainActivity extends ComponentActivity {
         page("Teach-Back", "Explain " + concept.optString("title") + " in your own words.");
         audioPanel(teachFile, "Your explanation");
         if (validAudio(teachFile) && !media.recording()) {
-            ui.add(content, ui.action("Transcribe explanation", PAPER, () -> transcribe(true)), 8);
+            ui.add(content, ui.action("Transcribe explanation", palette.surface, () -> transcribe(true)), 8);
         }
-        ui.add(content, ui.action("Use device dictation", PAPER, this::dictate), 8);
+        ui.add(content, ui.action("Use device dictation", palette.surface, this::dictate), 8);
         heading(content, "Review your response", 15);
         editor = ui.field("Type or review your explanation", teachDraft, 4);
         watch(editor, value -> teachDraft = value);
         ui.add(content, editor, 8);
-        ui.add(content, ui.action("Get feedback", SUNNY, () -> assess(concept, true)), 10);
-        ui.add(content, ui.action("Check terms on device", PAPER, () -> assess(concept, false)), 7);
+        ui.add(content, ui.action("Get feedback", palette.gold, () -> assess(concept, true)), 10);
+        ui.add(content, ui.action("Check terms on device", palette.surface, () -> assess(concept, false)), 7);
         JSONObject feedback = LessonStore.progress(lesson, conceptId).optJSONObject("feedback");
         if (feedback != null) {
-            LinearLayout box = ui.surface(PEACH, Color.TRANSPARENT, 15);
+            LinearLayout box = ui.surface(palette.tint, Color.TRANSPARENT, 15);
             boolean practice = feedback.optBoolean("practice");
             heading(box, practice ? "Key terms check" : "Teach-Back feedback", 0);
             ui.add(box, ui.display(feedback.optInt("score") + "%", 34), 1);
@@ -1277,7 +1390,7 @@ public final class MainActivity extends ComponentActivity {
             if (!strength.isEmpty()) paragraph(box, strength, 5);
             if (!gap.isEmpty()) paragraph(box, gap, 5);
             paragraph(box, feedback.optString("nextStep"), 5);
-            ui.add(box, ui.action("Read concept reference", PAPER, () -> conceptDetails(lesson, concept)), 8);
+            ui.add(box, ui.action("Read concept reference", palette.surface, () -> conceptDetails(lesson, concept)), 8);
             ui.add(content, box, 12);
         }
     }
@@ -1289,7 +1402,7 @@ public final class MainActivity extends ComponentActivity {
             return;
         }
         if (cloud && !hasCloud()) return;
-        Runnable evaluate = () -> run("Reviewing your explanation…",
+        Runnable evaluate = () -> run(StudyMotion.Work.FEEDBACK,
                 () -> cloud ? service.feedback(cloudAccess(), concept, text) : StudyService.practiceFeedback(concept, text),
                 feedback -> {
                     try {
@@ -1320,8 +1433,26 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void settings() {
-        page("Settings", "Connect cloud features for generation, transcription, and Teach-Back.");
-        LinearLayout box = ui.surface(PAPER, LINE, 15);
+        page("Settings", "Personalise your study space and manage your connection.");
+        String name = preferences.getString("profileName", "");
+        ui.add(content, settingsRow("profile", "Profile", name.isEmpty() ? "Add your name and study details" : name,
+                () -> show(Screen.PROFILE)), 15);
+        String appearance = preferences.getString("appearance", "system");
+        int selected = "light".equals(appearance) ? 1 : "dark".equals(appearance) ? 2 : 0;
+        String[] themes = {"System default", "Light mode", "Dark mode"};
+        String[] values = {"system", "light", "dark"};
+        ui.add(content, settingsRow("appearance", "Appearance", themes[selected], () ->
+            new AlertDialog.Builder(this).setTitle("Appearance")
+                    .setSingleChoiceItems(themes, selected, (dialog, choice) -> {
+                        dialog.dismiss();
+                        if (choice == selected) return;
+                        preferences.edit().putString("appearance", values[choice]).apply();
+                        if (palette.dark == StudyPalette.isDark(values[choice], getResources().getConfiguration())) {
+                            show(Screen.SETTINGS);
+                        } else recreate();
+                    }).setNegativeButton("Cancel", null).show()), 8);
+        heading(content, "Cloud connection", 21);
+        LinearLayout box = ui.surface(palette.surface, palette.outline, 15);
         heading(box, "Hosted service", 0);
         paragraph(box, "Enter your VidyaBodh service address and access token.", 5);
         EditText server = ui.field("https://your-service.example", proxyUrl, 1);
@@ -1336,13 +1467,13 @@ public final class MainActivity extends ComponentActivity {
         EditText selectedModel = ui.field("Gemini model ID", model, 1);
         ui.add(box, selectedModel, 7);
         CheckBox remember = new CheckBox(this);
-        remember.setText("Remember this connection on this phone");
-        remember.setTextColor(INK);
+        remember.setText(R.string.remember_connection);
+        remember.setTextColor(palette.text);
         remember.setMinimumHeight(ui.dp(48));
         remember.setChecked(rememberConnection);
         ui.add(box, remember, 8);
         ui.add(content, box, 13);
-        ui.add(content, ui.action("Test and save connection", SUNNY, () -> {
+        ui.add(content, ui.action("Test and save connection", palette.gold, () -> {
             String nextUrl = server.getText().toString().trim();
             String nextToken = token.getText().toString().trim();
             String nextKey = credential.getText().toString().trim();
@@ -1354,7 +1485,7 @@ public final class MainActivity extends ComponentActivity {
             }
             StudyService.Access access = new StudyService.Access(nextKey, nextModel, nextUrl, nextToken);
             boolean keep = remember.isChecked();
-            run("Checking connection…", () -> {
+            run(StudyMotion.Work.CONNECTION, () -> {
                 service.testConnection(access);
                 return access;
             }, verified -> {
@@ -1379,7 +1510,7 @@ public final class MainActivity extends ComponentActivity {
                 show(settingsReturn);
             });
         }), 13);
-        ui.add(content, ui.action("Disconnect", PAPER, () -> {
+        ui.add(content, ui.action("Disconnect", palette.surface, () -> {
             serviceKey = "";
             proxyToken = "";
             proxyUrl = "";
@@ -1388,6 +1519,49 @@ public final class MainActivity extends ComponentActivity {
             preferences.edit().remove("proxy").apply();
             show(Screen.SETTINGS);
         }), 8);
+    }
+
+    private View settingsRow(String symbol, String label, String detail, Runnable action) {
+        LinearLayout row = ui.row();
+        row.setPadding(ui.dp(14), ui.dp(11), ui.dp(12), ui.dp(11));
+        View icon = ui.icon(symbol, palette.accent, 22);
+        icon.setBackground(ui.shape(palette.tint, Color.TRANSPARENT, 13));
+        row.addView(icon, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)));
+        LinearLayout labels = ui.column();
+        ui.add(labels, ui.text(label, 16, palette.text, true), 0);
+        ui.add(labels, ui.text(detail, 13, palette.secondary, false), 2);
+        ui.weight(row, labels, 12);
+        row.addView(ui.icon("chevron", palette.secondary, 16),
+                new LinearLayout.LayoutParams(ui.dp(26), ui.dp(28)));
+        ui.clickable(row, palette.surface, palette.outline, 17, action);
+        return row;
+    }
+
+    private void profile() {
+        page("Profile", "These details are saved on this phone.");
+        LinearLayout form = ui.surface(palette.surface, palette.outline, 16);
+        EditText name = profileField(form, "Display name", "Your name", "profileName", 1, 50);
+        EditText course = profileField(form, "Class or course", "For example, Class 11 biology", "profileCourse", 1, 65);
+        EditText goal = profileField(form, "Study goal", "What would you like to improve?", "profileGoal", 3, 250);
+        ui.add(content, form, 15);
+        ui.add(content, ui.action("Save profile", palette.gold, () -> {
+            preferences.edit().putString("profileName", name.getText().toString().trim())
+                    .putString("profileCourse", course.getText().toString().trim())
+                    .putString("profileGoal", goal.getText().toString().trim()).apply();
+            show(Screen.SETTINGS);
+            notice("Profile saved");
+        }), 12);
+    }
+
+    private EditText profileField(LinearLayout form, String label, String hint, String key, int lines, int limit) {
+        EditText field = ui.field(hint, preferences.getString(key, ""), lines);
+        field.setId(View.generateViewId());
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(limit)});
+        TextView labelView = ui.text(label, 14, palette.text, true);
+        labelView.setLabelFor(field.getId());
+        ui.add(form, labelView, form.getChildCount() == 0 ? 0 : 13);
+        ui.add(form, field, 5);
+        return field;
     }
 
     private EditText secret(String label, String value) {
@@ -1402,9 +1576,9 @@ public final class MainActivity extends ComponentActivity {
         if (focused != null) getSystemService(InputMethodManager.class).hideSoftInputFromWindow(focused.getWindowToken(), 0);
     }
 
-    private <T> void run(String label, Callable<T> task, Consumer<T> done) {
+    private <T> void run(StudyMotion.Work work, Callable<T> task, Consumer<T> done) {
         if (busy != null) return;
-        waitFor(label);
+        waitFor(work);
         worker.execute(() -> {
             try {
                 T result = task.call();
@@ -1423,14 +1597,18 @@ public final class MainActivity extends ComponentActivity {
         });
     }
 
-    private void waitFor(String label) {
+    private void waitFor(StudyMotion.Work work) {
         hideKeyboard();
-        LinearLayout box = ui.row();
-        box.setPadding(ui.dp(22), ui.dp(18), ui.dp(22), ui.dp(18));
-        ProgressBar progress = new ProgressBar(this);
-        box.addView(progress, new LinearLayout.LayoutParams(ui.dp(27), ui.dp(27)));
-        ui.weight(box, ui.text(label, 15, INK, true), 14);
-        busy = new AlertDialog.Builder(this).setView(box).setCancelable(false).show();
+        busy = new Dialog(this);
+        busy.setContentView(StudyMotion.progress(this, ui, palette, work));
+        busy.setCancelable(false);
+        busy.show();
+        if (busy.getWindow() != null) {
+            busy.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = Math.min(ui.dp(350), getResources().getDisplayMetrics().widthPixels - ui.dp(46));
+            busy.getWindow().setLayout(width, WindowManager.LayoutParams.WRAP_CONTENT);
+            busy.getWindow().setDimAmount(.4f);
+        }
     }
 
     private void endWait() {

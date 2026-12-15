@@ -2,6 +2,7 @@ package in.vidyabodh.app;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.annotation.SuppressLint;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -11,27 +12,21 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 final class StudyUi {
-    static final int IVORY = 0xFFFFF9EC;
-    static final int SUNNY = 0xFFFFD45B;
-    static final int ORANGE = 0xFFE86A24;
-    static final int PEACH = 0xFFFCE4D2;
-    static final int INK = 0xFF30251D;
-    static final int MUTED = 0xFF6F5B4C;
-    static final int ACCENT = 0xFF9A3812;
-    static final int LINE = 0xFFEDDECB;
-    static final int PAPER = 0xFFFFFDFA;
-    static final int GREEN = 0xFF245942;
-    static final int MINT = 0xFFE2F2E8;
     private final Context context;
+    private final StudyPalette palette;
 
-    StudyUi(Context context) {
+    StudyUi(Context context, StudyPalette palette) {
         this.context = context;
+        this.palette = palette;
     }
 
     int dp(float dp) {
@@ -62,7 +57,7 @@ final class StudyUi {
     }
 
     TextView display(String value, int size) {
-        TextView view = text(value, size, INK, true);
+        TextView view = text(value, size, palette.text, true);
         view.setTypeface(Typeface.create("serif", Typeface.BOLD));
         view.setLetterSpacing(-0.035f);
         view.setLineSpacing(0, 0.96f);
@@ -96,20 +91,37 @@ final class StudyUi {
         return drawable;
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     void clickable(View view, int fill, int stroke, int radius, Runnable action) {
-        view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x292D1905),
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.dark ? 0x30FFD45B : 0x292D1905),
                 shape(fill, stroke, radius), shape(Color.WHITE, Color.TRANSPARENT, radius)));
         view.setOnClickListener(v -> action.run());
         view.setFocusable(true);
+        view.setOnTouchListener((v, event) -> {
+            if (!StudyMotion.enabled()) return false;
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN: press(v, .975f, 95); break;
+                case MotionEvent.ACTION_CANCEL:
+                case MotionEvent.ACTION_UP: press(v, 1f, 175); break;
+            }
+            return false;
+        });
+    }
+
+    private static void press(View view, float scale, long duration) {
+        view.animate().scaleX(scale).scaleY(scale).setDuration(duration)
+                .setInterpolator(new DecelerateInterpolator()).start();
     }
 
     TextView action(String label, int fill, Runnable click) {
-        boolean plain = fill == PAPER || fill == IVORY;
-        TextView button = text(label, 14, fill == INK ? Color.WHITE : INK, true);
+        boolean plain = fill == palette.surface || fill == palette.background;
+        int foreground = fill == palette.gold ? StudyPalette.BRAND_INK
+                : fill == palette.text ? palette.background : palette.text;
+        TextView button = text(label, 14, foreground, true);
         button.setGravity(Gravity.CENTER);
         button.setMinHeight(dp(48));
         button.setPadding(dp(12), dp(9), dp(12), dp(9));
-        clickable(button, fill, plain ? LINE : Color.TRANSPARENT, 15, click);
+        clickable(button, fill, plain ? palette.outline : Color.TRANSPARENT, 15, click);
         button.setAccessibilityDelegate(new View.AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(host, info);
@@ -117,6 +129,14 @@ final class StudyUi {
             }
         });
         return button;
+    }
+
+    ImageView brandMark() {
+        ImageView image = new ImageView(context);
+        image.setImageResource(R.drawable.vidyabodh_mark);
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return image;
     }
 
     TextView badge(String value, int fill, int foreground) {
@@ -129,8 +149,8 @@ final class StudyUi {
 
     EditText field(String hint, String value, int lines) {
         EditText field = new EditText(context);
-        field.setTextColor(INK);
-        field.setHintTextColor(MUTED);
+        field.setTextColor(palette.text);
+        field.setHintTextColor(palette.secondary);
         field.setTextSize(16);
         field.setHint(hint);
         field.setInputType(InputType.TYPE_CLASS_TEXT | (lines > 1
@@ -141,7 +161,7 @@ final class StudyUi {
         field.setSingleLine(lines == 1);
         field.setText(value);
         field.setPadding(dp(14), dp(12), dp(14), dp(12));
-        field.setBackground(shape(PAPER, LINE, 15));
+        field.setBackground(shape(palette.surface, palette.outline, 15));
         return field;
     }
 
@@ -161,18 +181,41 @@ final class StudyUi {
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeJoin(Paint.Join.ROUND);
                 switch (name) {
-                    case "book":
-                        lines(canvas, 12, 8, 6, 5, 2, 5, 2, 19, 6, 19, 12, 22, 18, 19, 22, 19, 22, 5, 18, 5, 12, 8, 12, 22);
+                    case "library":
+                        canvas.drawRoundRect(3, 6, 21, 20, 3, 3, paint);
+                        lines(canvas, 5, 6, 6.5f, 3.5f, 17.5f, 3.5f, 19, 6);
+                        canvas.drawLine(9, 11, 15, 11, paint);
+                        break;
+                    case "document":
+                        lines(canvas, 14, 3, 6, 3, 4, 5, 4, 20, 19, 20, 20, 18, 20, 9, 14, 3, 14, 9, 20, 9);
+                        canvas.drawLine(8, 13, 16, 13, paint);
+                        canvas.drawLine(8, 16, 13, 16, paint);
+                        break;
+                    case "profile":
+                        canvas.drawCircle(12, 8, 4, paint);
+                        canvas.drawArc(4, 14, 20, 28, 180, 180, false, paint);
+                        break;
+                    case "appearance":
+                        canvas.drawCircle(12, 12, 8, paint);
+                        canvas.drawArc(4, 4, 20, 20, -90, 180, false, paint);
+                        canvas.drawLine(12, 4, 12, 20, paint);
+                        canvas.drawLine(15, 8, 15, 16, paint);
+                        break;
+                    case "chevron":
+                        lines(canvas, 9, 6, 15, 12, 9, 18);
                         break;
                     case "home":
-                        lines(canvas, 3, 10, 12, 3, 21, 10, 19, 10, 19, 21, 14, 21, 14, 14, 10, 14, 10, 21, 5, 21, 5, 10);
+                        lines(canvas, 2.5f, 10.5f, 12, 3, 21.5f, 10.5f);
+                        lines(canvas, 5, 10, 5, 21, 19, 21, 19, 10);
+                        canvas.drawCircle(12, 13, 2.2f, paint);
                         break;
                     case "scan":
                         lines(canvas, 3, 8, 3, 3, 8, 3);
                         lines(canvas, 16, 3, 21, 3, 21, 8);
                         lines(canvas, 3, 16, 3, 21, 8, 21);
                         lines(canvas, 16, 21, 21, 21, 21, 16);
-                        canvas.drawLine(6, 12, 18, 12, paint);
+                        canvas.drawRoundRect(8, 7, 16, 17, 1, 1, paint);
+                        canvas.drawLine(5, 12, 19, 12, paint);
                         break;
                     case "mic":
                         canvas.drawRoundRect(9, 2, 15, 15, 3, 3, paint);
@@ -189,9 +232,11 @@ final class StudyUi {
                         }
                         break;
                     case "review":
-                        canvas.drawArc(3, 3, 21, 21, 200, 310, false, paint);
-                        lines(canvas, 3, 4, 3, 10, 9, 10);
-                        lines(canvas, 12, 7, 12, 12, 16, 14);
+                        canvas.drawRoundRect(3, 5, 21, 21, 3, 3, paint);
+                        canvas.drawLine(3, 10, 21, 10, paint);
+                        canvas.drawLine(8, 3, 8, 7, paint);
+                        canvas.drawLine(16, 3, 16, 7, paint);
+                        lines(canvas, 8.5f, 15.5f, 11, 18, 15.5f, 13.5f);
                         break;
                     case "map":
                         lines(canvas, 7, 7, 17, 7, 12, 18, 7, 7);
@@ -232,14 +277,14 @@ final class StudyUi {
                 canvas.save();
                 canvas.translate(getWidth(), 0);
                 canvas.scale(dp(1), dp(1));
-                paint.setColor(0xFFFFDEA1);
+                paint.setColor(palette.dark ? 0xFF603728 : 0xFFFFDEA1);
                 paint.setStyle(Paint.Style.FILL);
                 canvas.drawCircle(-31, 59, 73, paint);
-                paint.setColor(0xFFFFBE58);
+                paint.setColor(palette.dark ? 0xFF8B4B28 : 0xFFFFBE58);
                 canvas.drawCircle(-31, 59, 49, paint);
-                drawStar(canvas, -35, 57, 23, INK);
-                drawStar(canvas, -84, 102, 10, ACCENT);
-                drawStar(canvas, -70, 25, 8, ACCENT);
+                drawStar(canvas, -35, 57, 23, palette.text);
+                drawStar(canvas, -84, 102, 10, palette.accent);
+                drawStar(canvas, -70, 25, 8, palette.accent);
                 canvas.restore();
             }
 
