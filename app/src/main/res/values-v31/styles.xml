@@ -1,12 +1,12 @@
 <resources>
     <style name="AppTheme" parent="BaseAppTheme">
-        <item name="android:windowSplashScreenBackground">@color/brand_gold</item>
+        <item name="android:windowSplashScreenBackground">@color/brand_paper</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/vidyabodh_mark</item>
-        <item name="android:windowSplashScreenIconBackgroundColor">@color/brand_gold</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/brand_paper</item>
     </style>
     <style name="AppThemeDark" parent="BaseAppThemeDark">
-        <item name="android:windowSplashScreenBackground">@color/brand_gold</item>
+        <item name="android:windowSplashScreenBackground">@color/brand_paper</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/vidyabodh_mark</item>
-        <item name="android:windowSplashScreenIconBackgroundColor">@color/brand_gold</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/brand_paper</item>
     </style>
 </resources>

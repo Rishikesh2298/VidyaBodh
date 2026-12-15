@@ -51,24 +51,24 @@ final class StudyMotion {
         lockup.setPadding(ui.dp(24), 0, ui.dp(24), 0);
         FrameLayout.LayoutParams center = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
         curtain.addView(lockup, center);
-        View mark = ui.brandMark();
-        mark.setBackground(ui.shape(palette.gold, Color.TRANSPARENT, 31));
-        lockup.addView(mark, new LinearLayout.LayoutParams(ui.dp(105), ui.dp(105)));
-        TextView wordmark = ui.display("VidyaBodh", 36);
-        wordmark.setGravity(Gravity.CENTER);
-        ui.add(lockup, wordmark, 16);
+        android.widget.ImageView mark = new android.widget.ImageView(context);
+        mark.setImageResource(R.drawable.vidyabodh_logo);
+        mark.setContentDescription("VidyaBodh");
+        mark.setBackground(ui.shape(context.getColor(R.color.brand_paper), Color.TRANSPARENT, 36));
+        mark.setClipToOutline(true);
+        mark.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        int size=Math.min(ui.dp(268), Math.min(context.getResources().getDisplayMetrics().widthPixels,
+                context.getResources().getDisplayMetrics().heightPixels)-ui.dp(48));
+        lockup.addView(mark, new LinearLayout.LayoutParams(size,size));
 
         stage.addView(curtain, new FrameLayout.LayoutParams(-1, -1));
         screen.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         mark.setScaleX(.7f);
         mark.setScaleY(.7f);
         mark.setRotation(-10f);
-        wordmark.setAlpha(0);
-        wordmark.setTranslationY(ui.dp(9));
-        mark.animate().scaleX(1f).scaleY(1f).rotation(0).setDuration(420)
+        mark.setAlpha(0f);
+        mark.animate().alpha(1f).scaleX(1f).scaleY(1f).rotation(0).setDuration(420)
                 .setInterpolator(new DecelerateInterpolator(1.4f)).start();
-        wordmark.animate().alpha(1f).translationY(0).setStartDelay(110).setDuration(340)
-                .setInterpolator(new DecelerateInterpolator()).start();
         curtain.animate().alpha(0f).setStartDelay(600).setDuration(200)
                 .withEndAction(() -> {
                     stage.removeView(curtain);
@@ -87,6 +87,7 @@ final class StudyMotion {
         title.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.add(panel, title, 14);
         TextView detail = ui.text(work.detail, 14, palette.secondary, false);
+        detail.setTag("detail");
         detail.setGravity(Gravity.CENTER);
         ui.add(panel, detail, 5);
         return panel;

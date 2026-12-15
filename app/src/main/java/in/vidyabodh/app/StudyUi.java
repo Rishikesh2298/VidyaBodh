@@ -71,7 +71,7 @@ final class StudyUi {
     }
 
     void weight(LinearLayout parent, View view, int left) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, 1);
         p.leftMargin = dp(left);
         parent.addView(view, p);
     }
@@ -97,6 +97,10 @@ final class StudyUi {
                 shape(fill, stroke, radius), shape(Color.WHITE, Color.TRANSPARENT, radius)));
         view.setOnClickListener(v -> action.run());
         view.setFocusable(true);
+        view.setOnHoverListener((v,event)->{
+            if(v.isEnabled()) v.setAlpha(event.getActionMasked()==MotionEvent.ACTION_HOVER_EXIT?1f:.86f);
+            return false;
+        });
         view.setOnTouchListener((v, event) -> {
             if (!StudyMotion.enabled()) return false;
             switch (event.getActionMasked()) {
@@ -133,8 +137,17 @@ final class StudyUi {
 
     ImageView brandMark() {
         ImageView image = new ImageView(context);
-        image.setImageResource(R.drawable.vidyabodh_mark);
-        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            int w=r-l, h=b-t;
+            android.graphics.Matrix transform=new android.graphics.Matrix();
+            float scale=Math.min(w,h)/746f;
+            transform.setScale(scale,scale);
+            transform.postTranslate(w/2f-624*scale,h/2f-470*scale);
+            image.setImageMatrix(transform);
+        });
+        image.setImageResource(R.drawable.vidyabodh_logo);
+        image.setScaleType(ImageView.ScaleType.MATRIX);
+        image.setClipToOutline(true);
         image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return image;
     }
@@ -155,7 +168,7 @@ final class StudyUi {
         field.setHint(hint);
         field.setInputType(InputType.TYPE_CLASS_TEXT | (lines > 1
                 ? InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES : 0));
-        field.setGravity(Gravity.TOP | Gravity.START);
+        field.setGravity((lines == 1 ? Gravity.CENTER_VERTICAL : Gravity.TOP) | Gravity.START);
         field.setMinLines(lines);
         field.setMaxLines(Math.max(lines, 11));
         field.setSingleLine(lines == 1);
@@ -181,6 +194,12 @@ final class StudyUi {
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeJoin(Paint.Join.ROUND);
                 switch (name) {
+                    case "buddy":
+                        canvas.drawRoundRect(3,4,21,18,6,6,paint);
+                        lines(canvas, 7,18,6,22,12,18);
+                        canvas.drawLine(9,10,9,12,paint);
+                        canvas.drawLine(15,10,15,12,paint);
+                        break;
                     case "library":
                         canvas.drawRoundRect(3, 6, 21, 20, 3, 3, paint);
                         lines(canvas, 5, 6, 6.5f, 3.5f, 17.5f, 3.5f, 19, 6);
@@ -272,34 +291,62 @@ final class StudyUi {
         View view = new View(context) {
             final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-            @Override protected void onDraw(Canvas canvas) {
-                super.onDraw(canvas);
-                canvas.save();
-                canvas.translate(getWidth(), 0);
-                canvas.scale(dp(1), dp(1));
-                paint.setColor(palette.dark ? 0xFF603728 : 0xFFFFDEA1);
-                paint.setStyle(Paint.Style.FILL);
-                canvas.drawCircle(-31, 59, 73, paint);
-                paint.setColor(palette.dark ? 0xFF8B4B28 : 0xFFFFBE58);
-                canvas.drawCircle(-31, 59, 49, paint);
-                drawStar(canvas, -35, 57, 23, palette.text);
-                drawStar(canvas, -84, 102, 10, palette.accent);
-                drawStar(canvas, -70, 25, 8, palette.accent);
-                canvas.restore();
+            android.animation.ValueAnimator motion;
+            float phase = 1;
+            @Override protected void onAttachedToWindow() {
+                super.onAttachedToWindow();
+                if (!StudyMotion.enabled()) return;
+                phase = 0;
+                motion=android.animation.ValueAnimator.ofFloat(0,1);
+                motion.setDuration(2100);
+                motion.setStartDelay(850);
+                motion.addUpdateListener(a -> { phase = (float)a.getAnimatedValue(); invalidate(); });
+                motion.start();
             }
-
-            private void drawStar(Canvas canvas, float x, float y, float radius, int color) {
-                paint.setColor(color);
-                Path path = new Path();
-                path.moveTo(x, y - radius);
-                path.quadTo(x + radius * .16f, y - radius * .16f, x + radius, y);
-                path.quadTo(x + radius * .16f, y + radius * .16f, x, y + radius);
-                path.quadTo(x - radius * .16f, y + radius * .16f, x - radius, y);
-                path.quadTo(x - radius * .16f, y - radius * .16f, x, y - radius);
-                canvas.drawPath(path, paint);
+            @Override protected void onDetachedFromWindow() {
+                if(motion!=null) { motion.cancel(); motion.removeAllUpdateListeners(); }
+                super.onDetachedFromWindow();
+            }
+            @Override protected void onDraw(Canvas c) {
+                float scale = Math.min(getWidth()/310f, getHeight()/146f);
+                c.translate(getWidth()/2f, getHeight()/2f+4*scale);
+                c.scale(scale,scale);
+                paint.setColor(0x44FFAF39);
+                c.drawCircle(85,-5,61,paint);
+                paint.setColor(0xffdd7932);
+                paint.setStrokeWidth(2);
+                c.drawLine(-75,0,75,0,paint);
+                String[] notes = {"v = d/t", "p = mv", "E = ½mv²"};
+                String[] tags = {"Speed","Momentum","Energy"};
+                for(int i=0;i<3;i++) {
+                    c.save();
+                    c.translate((i-1)*(111-17*phase), (1-phase)*(i==1?-13:10));
+                    c.rotate((1-phase)*(i==1?9:-12+i*10));
+                    paint.setColor(0x242D1800);
+                    c.drawRoundRect(-39,-41,43,51,6,6,paint);
+                    paint.setColor(0xfffffcf1);
+                    c.drawRoundRect(-41,-46,41,46,6,6,paint);
+                    paint.setStrokeWidth(.65f);
+                    paint.setColor(0xffc2d4da);
+                    for(int y=-23;y<=35;y+=14) c.drawLine(-36,y,36,y,paint);
+                    paint.setColor(0xffffc14c);
+                    c.drawRoundRect(-15,-51,15,-41,2,2,paint);
+                    paint.setTextAlign(Paint.Align.CENTER);
+                    paint.setTypeface(Typeface.create("serif",Typeface.ITALIC));
+                    paint.setColor(0xff30251d);
+                    paint.setTextSize(16);
+                    c.drawText(notes[i],0,3,paint);
+                    paint.setTypeface(Typeface.DEFAULT_BOLD);
+                    paint.setTextSize(12);
+                    paint.setColor(0xff984014);
+                    paint.setAlpha((int)(255*phase));
+                    c.drawText(tags[i],0,30,paint);
+                    c.drawCircle(0,-24,4,paint);
+                    c.restore();
+                }
             }
         };
-        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        view.setContentDescription("From speed to momentum and energy");
         return view;
     }
 }

@@ -1,6 +1,2 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp"
-    android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#30251D" android:fillType="evenOdd"
-        android:pathData="M21,29 C35,29 46,35 54,44 C62,35 73,29 87,29 L87,47 C87,64 73,77 54,85 C35,77 21,64 21,47 Z M54,46 C56,56 61,60 70,62 C61,64 56,68 54,78 C52,68 47,64 38,62 C47,60 52,56 54,46 Z" />
-</vector>
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:inset="13%" android:drawable="@drawable/vidyabodh_logo" />

@@ -32,3 +32,4 @@ google-services.json
 /IMPLEMENTATION_PLAN.md
 /PROGRESS.md
 *.log
+*.dpapi

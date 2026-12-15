@@ -48,7 +48,6 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
-import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.text.TextRecognition;
 import com.google.mlkit.vision.text.TextRecognizer;
 import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions;
@@ -76,7 +75,7 @@ import java.util.function.Consumer;
 
 public final class MainActivity extends ComponentActivity {
     private static final int CAMERA = 101, IMAGE = 102, TEXT_FILE = 103, SPEECH = 104, MIC = 105;
-    private enum Screen { HOME, LIBRARY, REVIEW, CAPTURE, SCAN, LECTURE, LESSON, MAP, QUIZ, TEACH, SETTINGS, PROFILE }
+    private enum Screen { HOME, BUDDY, LIBRARY, REVIEW, CAPTURE, SCAN, LECTURE, LESSON, MAP, QUIZ, TEACH, SETTINGS, PROFILE }
 
     private final StudyService service = new StudyService();
     private final CaptureMedia media = new CaptureMedia();
@@ -95,8 +94,23 @@ public final class MainActivity extends ComponentActivity {
     private JSONObject lesson;
     private String conceptId = "";
     private String draft = "", draftMethod = "Text", teachDraft = "";
-    private String serviceKey = "", model = StudyService.DEFAULT_MODEL, proxyUrl = "", proxyToken = "";
+    private String proxyUrl = "", proxyToken = "";
     private Uri photoUri;
+    private final Pages pages = new Pages();
+    private boolean attachToBuddy;
+    private void leavePages() {
+        if(screen==Screen.SCAN && !pages.list.isEmpty()) {
+            photo=null;
+            preview=null;
+        }
+    }
+    private void status(String text) {
+        runOnUiThread(() -> {
+            if (busy == null || busy.getWindow()==null) return;
+            TextView detail=busy.getWindow().getDecorView().findViewWithTag("detail");
+            if(detail!=null) detail.setText(text);
+        });
+    }
     private File cameraFile, lectureFile, teachFile;
     private Bitmap photo, preview;
     private int rotation, quizIndex, quizCorrect, answer = -1;
@@ -125,16 +139,13 @@ public final class MainActivity extends ComponentActivity {
         connectionStore = new ConnectionStore(preferences);
         draft = preferences.getString("draft", "");
         draftMethod = preferences.getString("draftMethod", "Text");
-        model = preferences.getString("model", StudyService.DEFAULT_MODEL);
         proxyUrl = preferences.getString("proxy", "");
-        StudyService.Access remembered = connectionStore.restore(model, proxyUrl);
+        StudyService.Access remembered = connectionStore.restore(proxyUrl);
         if (remembered != null) {
-            serviceKey = remembered.key;
             proxyToken = remembered.token;
             rememberConnection = true;
         } else if (getLastCustomNonConfigurationInstance() instanceof StudyService.Access) {
             StudyService.Access existing = (StudyService.Access) getLastCustomNonConfigurationInstance();
-            serviceKey = existing.key;
             proxyToken = existing.token;
         }
         lectureFile = new File(getFilesDir(), "lecture-draft.aac");
@@ -156,6 +167,15 @@ public final class MainActivity extends ComponentActivity {
             teachDraft = state.getString("teachDraft", "");
             String cameraPath = state.getString("camera");
             if (cameraPath != null) cameraFile = new File(cameraPath);
+            ArrayList<Bundle> saved = state.getParcelableArrayList("pages");
+            if(saved!=null) pages.list.addAll(saved);
+            pages.index=state.getInt("pageIndex");
+            attachToBuddy=state.getBoolean("attach");
+            chatId=state.getString("chatId","");
+            try {
+                thread=new JSONObject(chats().getString(chatId,"{}"));
+                attachment=thread.optString("attachment");
+            } catch(JSONException malformed) { chatId=""; }
             String uri = state.getString("photoUri");
             if (uri != null) photoUri = Uri.parse(uri);
             rotation = state.getInt("rotation");
@@ -165,9 +185,9 @@ public final class MainActivity extends ComponentActivity {
             if (isLessonScreen(screen) && lesson == null) screen = Screen.HOME;
         }
         tts = new TextToSpeech(this, status -> ttsReady = status == TextToSpeech.SUCCESS);
-        if (screen == Screen.SCAN && photoUri != null) {
+        if (screen == Screen.SCAN && photoUri != null && !pages.list.isEmpty()) {
             show(Screen.CAPTURE);
-            loadPhoto(photoUri, false);
+            loadPhoto(photoUri);
         } else show(screen);
         if (state == null) {
             if (Build.VERSION.SDK_INT >= 31) {
@@ -188,6 +208,10 @@ public final class MainActivity extends ComponentActivity {
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
+        state.putParcelableArrayList("pages", new ArrayList<>(pages.list));
+        state.putInt("pageIndex",pages.index);
+        state.putString("chatId",chatId);
+        state.putBoolean("attach",attachToBuddy);
         state.putString("screen", screen.name());
         state.putString("settingsReturn", settingsReturn.name());
         state.putBoolean("externalFlow", externalFlow);
@@ -245,6 +269,7 @@ public final class MainActivity extends ComponentActivity {
         if (tts != null) tts.shutdown();
         if (busy != null) busy.dismiss();
         handler.removeCallbacksAndMessages(null);
+        stopReply();
         worker.shutdownNow();
         super.onDestroy();
     }
@@ -255,7 +280,7 @@ public final class MainActivity extends ComponentActivity {
             case QUIZ:
             case TEACH: show(Screen.LESSON); break;
             case LESSON: show(Screen.LIBRARY); break;
-            case SCAN:
+            case SCAN: show(attachToBuddy?Screen.BUDDY:Screen.CAPTURE); break;
             case LECTURE: show(Screen.CAPTURE); break;
             case SETTINGS: show(settingsReturn); break;
             case PROFILE: show(Screen.SETTINGS); break;
@@ -264,8 +289,10 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void show(Screen next) {
+        if(sending!=null) stopReply();
         Screen previous = screen;
         if (next != screen) {
+            if(next!=Screen.SETTINGS) leavePages();
             if (media.recording()) finishRecording(false);
             media.stopPlayback();
             if (tts != null) tts.stop();
@@ -310,6 +337,7 @@ public final class MainActivity extends ComponentActivity {
         root.requestFocus();
         ViewCompat.requestApplyInsets(root);
         switch (next) {
+            case BUDDY: buddy(); break;
             case HOME: home(); break;
             case CAPTURE: capture(); break;
             case LIBRARY: library(); break;
@@ -337,7 +365,7 @@ public final class MainActivity extends ComponentActivity {
         bar.setPadding(ui.dp(20), ui.dp(5), ui.dp(16), ui.dp(4));
         if (topLevel) {
             View mark = ui.brandMark();
-            mark.setBackground(ui.shape(palette.gold, Color.TRANSPARENT, 13));
+            mark.setBackground(ui.shape(getColor(R.color.brand_paper), Color.TRANSPARENT, 12));
             bar.addView(mark, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)));
             TextView brand = ui.display("VidyaBodh", 24);
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
@@ -370,6 +398,7 @@ public final class MainActivity extends ComponentActivity {
             case CAPTURE: return 1;
             case LIBRARY: return 2;
             case REVIEW: return 3;
+            case BUDDY: return 4;
             default: return -1;
         }
     }
@@ -389,12 +418,14 @@ public final class MainActivity extends ComponentActivity {
         navItem(nav, Screen.CAPTURE, "scan", "Capture");
         navItem(nav, Screen.LIBRARY, "library", "Library");
         navItem(nav, Screen.REVIEW, "review", "Revision");
+        navItem(nav, Screen.BUDDY, "buddy", "Buddy");
         bar.addView(nav, new FrameLayout.LayoutParams(-1, -2));
         int nextIndex = tabIndex(screen);
         int previousIndex = tabIndex(previous);
         pill.setVisibility(View.INVISIBLE);
         nav.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
             View next = nav.getChildAt(nextIndex);
+            pill.setY(next.getTop() + ((LinearLayout) next).getChildAt(0).getTop());
             float end = next.getLeft() + next.getWidth() / 2f - pill.getWidth() / 2f;
             if (pill.getVisibility() == View.INVISIBLE && previousIndex >= 0
                     && previousIndex != nextIndex && StudyMotion.enabled()) {
@@ -413,14 +444,16 @@ public final class MainActivity extends ComponentActivity {
     private void navItem(LinearLayout nav, Screen tab, String icon, String title) {
         boolean active = tab == screen;
         LinearLayout item = ui.column();
-        item.setGravity(Gravity.CENTER);
+        item.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         item.setMinimumHeight(ui.dp(54));
         View mark = ui.icon(icon, active ? StudyPalette.BRAND_INK : palette.secondary, 20);
-        item.addView(mark, new LinearLayout.LayoutParams(ui.dp(46), ui.dp(28)));
+        item.addView(mark, new LinearLayout.LayoutParams(ui.dp(46), ui.dp(30)));
         TextView label = ui.text(title, 11, active ? palette.text : palette.secondary, active);
         label.setGravity(Gravity.CENTER);
+        label.setSingleLine();
+        label.setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        item.addView(label);
+        item.addView(label, new LinearLayout.LayoutParams(-1, ui.dp(21)));
         item.setContentDescription(title);
         item.setSelected(active);
         ui.clickable(item, Color.TRANSPARENT, Color.TRANSPARENT, 14, () -> show(tab));
@@ -436,8 +469,8 @@ public final class MainActivity extends ComponentActivity {
         hero.setClipToOutline(true);
         hero.addView(ui.heroArt(), new FrameLayout.LayoutParams(-1, ui.dp(146)));
         LinearLayout copy = ui.column();
-        copy.setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(18));
-        TextView heroTitle = ui.display("From notes\nto understanding", 29);
+        copy.setPadding(ui.dp(20), ui.dp(148), ui.dp(20), ui.dp(18));
+        TextView heroTitle = ui.display("From information\nto understanding", 29);
         ui.add(copy, heroTitle, 0);
         TextView primary = ui.action("Capture study material  →", palette.gold, () -> show(Screen.CAPTURE));
         LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(-2, -2);
@@ -449,7 +482,7 @@ public final class MainActivity extends ComponentActivity {
         heading(content, "Quick capture", 22);
         LinearLayout captureRow = ui.row();
         captureRow.setGravity(Gravity.TOP);
-        ui.weight(captureRow, tile("scan", "Scan notes", "Camera or gallery", this::scanOptions), 0);
+        ui.weight(captureRow, tile("scan", "Scan notes", "Photos or PDFs", this::scanOptions), 0);
         ui.weight(captureRow, tile("mic", "Record lecture", "Microphone", () -> show(Screen.LECTURE)), 10);
         ui.add(content, captureRow, 10);
         if (store.lessons.isEmpty()) {
@@ -544,9 +577,10 @@ public final class MainActivity extends ComponentActivity {
         page("Capture material", "Photograph a page, record a lecture, or add text.");
         LinearLayout types = ui.row();
         types.setGravity(Gravity.TOP);
-        ui.weight(types, tile("scan", "Scan notes", "Camera or gallery", this::scanOptions), 0);
+        ui.weight(types, tile("scan", "Scan notes", "Photos or PDFs", this::scanOptions), 0);
         ui.weight(types, tile("mic", "Record lecture", "Microphone", () -> show(Screen.LECTURE)), 10);
         ui.add(content, types, 18);
+        if(!pages.list.isEmpty()) ui.add(content,ui.action("Review pages · "+pages.list.size(),palette.tint,()->{attachToBuddy=false; selectPage(pages.index);}),10);
         heading(content, "Source text", 20);
         paragraph(content, "Review and correct the text before making your study guide.", 3);
         editor = ui.field("Paste notes or review extracted text", draft, 5);
@@ -601,17 +635,21 @@ public final class MainActivity extends ComponentActivity {
                 }
                 lectureFile.delete();
             } else open(store.add(guide, source, method));
-            if (clearDraft) updateDraft("", "Text");
+            if (clearDraft) {
+                if("Scan".equals(method)) { pages.clear(); photoUri=null; photo=preview=null; }
+                updateDraft("", "Text");
+            }
         } catch (IOException | JSONException error) {
             failure(error);
         }
     }
 
     private void scanOptions() {
-        new AlertDialog.Builder(this).setTitle("Scan notes")
-                .setItems(new String[]{"Take a photo", "Choose from gallery"}, (dialog, choice) -> {
+        if(screen!=Screen.SCAN) attachToBuddy=screen==Screen.BUDDY;
+        new AlertDialog.Builder(this).setTitle("Add study pages")
+                .setItems(new String[]{"Take a photo", "Select images and PDFs"}, (dialog, choice) -> {
                     if (choice == 0) takePhoto();
-                    else filePicker("image/*", IMAGE);
+                    else filePicker("*/*", IMAGE);
                 }).show();
     }
 
@@ -636,8 +674,10 @@ public final class MainActivity extends ComponentActivity {
 
     private void filePicker(String mime, int request) {
         try {
-            launchExternal(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType(mime), request);
+            Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime);
+            if(request==IMAGE) picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
+                    .putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"image/*","application/pdf"});
+            launchExternal(picker, request);
         } catch (ActivityNotFoundException e) {
             notice("Android could not open the file picker.");
         }
@@ -653,11 +693,18 @@ public final class MainActivity extends ComponentActivity {
         Uri uri = data == null ? null : data.getData();
         switch (request) {
             case CAMERA:
-                if (cameraFile != null && cameraFile.length() > 0) loadPhoto(Uri.fromFile(cameraFile), true);
+                if (cameraFile != null && cameraFile.length() > 0) importPages(java.util.Collections.singletonList(Uri.fromFile(cameraFile)));
                 else notice("The camera returned an empty image.");
                 break;
             case IMAGE:
-                if (uri != null) loadPhoto(uri, true);
+                List<Uri> chosen=new ArrayList<>();
+                if(data!=null && data.getClipData()!=null) {
+                    ClipData clip=data.getClipData();
+                    if(clip.getItemCount()>Pages.LIMIT) { notice("Too many files"); return; }
+                    for(int i=0;i<clip.getItemCount();i++) chosen.add(clip.getItemAt(i).getUri());
+                } else if(uri!=null) chosen.add(uri);
+                for(Uri item:chosen) if(item==null || !"content".equals(item.getScheme())) { notice("Invalid selection"); return; }
+                if(!chosen.isEmpty()) importPages(chosen);
                 break;
             case TEXT_FILE:
                 if (uri != null) run(StudyMotion.Work.OPEN, () -> {
@@ -694,20 +741,51 @@ public final class MainActivity extends ComponentActivity {
         }
     }
 
-    private void loadPhoto(Uri uri, boolean reset) {
+    private void importPages(List<Uri> chosen) {
+        run(StudyMotion.Work.OPEN,()->pages.prepare(this,chosen,this::status),batch->{
+            if(cameraFile!=null && chosen.contains(Uri.fromFile(cameraFile))) {
+                cameraFile.delete();
+                cameraFile=null;
+            }
+            int first=pages.list.size();
+            pages.list.addAll(batch);
+            selectPage(first);
+        });
+    }
+
+    private void selectPage(int index) {
+        pages.index=index;
+        Bundle item=pages.current();
+        rotation=item.getInt("rotation");
+        contrast=item.getBoolean("contrast");
+        loadPhoto(Uri.fromFile(Pages.file(item)));
+    }
+
+    private void pageControl(LinearLayout row,String name,int offset,boolean move) {
+        int target=pages.index+offset;
+        TextView action=ui.action(name,palette.surface,()->{
+            if(move) java.util.Collections.swap(pages.list,pages.index,target);
+            selectPage(target);
+        });
+        action.setEnabled(target>=0 && target<pages.list.size());
+        if(!action.isEnabled()) action.setAlpha(.48f);
+        ui.weight(row,action,row.getChildCount()==0?0:6);
+    }
+
+    private void loadPhoto(Uri uri) {
         run(StudyMotion.Work.IMAGE, () -> CaptureMedia.openImage(this, uri), image -> {
             photo = image;
             photoUri = uri;
-            if (reset) {
-                rotation = 0;
-                contrast = false;
-            }
             refreshPreview(true);
         });
     }
 
     private void refreshPreview(boolean openScreen) {
         if (photo == null) return;
+        if(!pages.list.isEmpty()) {
+            pages.current().putInt("rotation",rotation);
+            pages.current().putBoolean("contrast",contrast);
+        }
         Bitmap image = photo;
         int angle = rotation;
         boolean enhance = contrast;
@@ -718,9 +796,10 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void scanner() {
-        page("Scan notes", "Turn the page upright and enhance faint text before reading.");
+        page(pages.list.isEmpty()?"Scan notes":"Page "+(pages.index+1)+" of "+pages.list.size(),"Arrange pages in reading order. Up to "+Pages.LIMIT+" pages, "+Pages.FILE_MB+" MB per file.");
         if (preview == null) {
-            ui.add(content, ui.action("Choose image", palette.gold, this::scanOptions), 15);
+            if(!pages.list.isEmpty()) ui.add(content,ui.action("Reopen pages",palette.gold,()->selectPage(pages.index)),15);
+            ui.add(content, ui.action("Add images or PDFs", palette.surface, this::scanOptions), 15);
             return;
         }
         ImageView image = new ImageView(this);
@@ -732,6 +811,15 @@ public final class MainActivity extends ComponentActivity {
         LinearLayout.LayoutParams photoSize = new LinearLayout.LayoutParams(-1, ui.dp(270));
         photoSize.topMargin = ui.dp(14);
         content.addView(image, photoSize);
+        if(pages.list.size()>1) {
+            LinearLayout browse=ui.row(), reorder=ui.row();
+            pageControl(browse,"‹ Previous",-1,false);
+            pageControl(browse,"Next ›",1,false);
+            pageControl(reorder,"Move earlier",-1,true);
+            pageControl(reorder,"Move later",1,true);
+            ui.add(content,browse,8);
+            ui.add(content,reorder,8);
+        }
         LinearLayout imageTools = ui.row();
         ui.weight(imageTools, ui.action("Rotate 90°", palette.surface, () -> {
             rotation = (rotation + 90) % 360;
@@ -750,8 +838,20 @@ public final class MainActivity extends ComponentActivity {
                             dialog.dismiss();
                             show(Screen.SCAN);
                         }).show()), 8);
-        ui.add(content, ui.action("Read text from image", palette.gold, this::recognize), 10);
-        ui.add(content, ui.action("Choose a different photo", palette.surface, this::scanOptions), 7);
+        ui.add(content,ui.action("Read all pages on device",palette.gold,()->recognize(false)),10);
+        ui.add(content,ui.action("Analyse diagrams and handwriting",palette.tint,()->{
+            if(hasCloud()) consent("Analyse pages","Send all page images and text to the study service for joint interpretation.",()->recognize(true));
+        }),8);
+        LinearLayout manage=ui.row();
+        ui.weight(manage,ui.action("+ Add pages",palette.surface,this::scanOptions),0);
+        ui.weight(manage,ui.action("Remove page",palette.surface,()->{
+            Pages.remove(pages.list.remove(pages.index));
+            photoUri=null;
+            photo=preview=null;
+            if(pages.list.isEmpty()) { pages.index=0; show(attachToBuddy?Screen.BUDDY:Screen.CAPTURE); }
+            else selectPage(Math.min(pages.index,pages.list.size()-1));
+        }),6);
+        ui.add(content,manage,8);
     }
 
     private void cropPhoto() {
@@ -774,7 +874,7 @@ public final class MainActivity extends ComponentActivity {
                         int width = Math.round(box.right * upright.getWidth()) - x;
                         int height = Math.round(box.bottom * upright.getHeight()) - y;
                         Bitmap clipped = Bitmap.createBitmap(upright, x, y, width, height);
-                        File target = File.createTempFile("crop-", ".png", getCacheDir());
+                        File target = File.createTempFile("crop-", ".png", new File(getCacheDir(),"pages"));
                         try (java.io.FileOutputStream output = new java.io.FileOutputStream(target)) {
                             if (!clipped.compress(Bitmap.CompressFormat.PNG, 100, output)) {
                                 throw new IOException("Could not save the crop.");
@@ -783,33 +883,31 @@ public final class MainActivity extends ComponentActivity {
                         return target;
                     }, cropped -> {
                         rotation = 0;
-                        loadPhoto(Uri.fromFile(cropped), false);
+                        Pages.remove(pages.current());
+                        pages.current().putString("file",cropped.getPath());
+                        loadPhoto(Uri.fromFile(cropped));
                     });
                 }).show();
     }
 
-    private void recognize() {
-        if (busy != null || preview == null) return;
-        waitFor(StudyMotion.Work.SCAN);
-        TextRecognizer recognizer = devanagari
-                ? TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build())
-                : TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
-        recognizer.process(InputImage.fromBitmap(preview, 0))
-                .addOnCompleteListener(task -> {
-                    recognizer.close();
-                    if (isDestroyed() || isFinishing()) return;
-                    endWait();
-                    if (!task.isSuccessful()) {
-                        failure(new IOException("Text recognition failed. Try a sharper photo or another script."));
-                        return;
-                    }
-                    String text = task.getResult().getText().trim();
-                    if (text.isEmpty()) {
-                        failure(new IOException("No text found. Improve the lighting, rotate the page, or try a clearer photo."));
-                        return;
-                    }
-                    acceptText(text, "Scan");
-                });
+    private void recognize(boolean visual) {
+        run(StudyMotion.Work.SCAN,()->{
+            TextRecognizer reader=devanagari? TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build())
+                    : TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+            try {
+                JSONObject data=pages.extract(this,reader,visual,this::status);
+                if(!visual) return data.getString("source");
+                status("Connecting concepts across pages…");
+                return service.task(cloudAccess(),"pages",data,null).getString("text");
+            } finally { reader.close(); }
+        },text->{
+            if(attachToBuddy) {
+                thread.remove("lesson");
+                attachment=text;
+                attachToBuddy=false;
+                show(Screen.BUDDY);
+            } else acceptText(text,"Scan");
+        });
     }
 
     private void acceptText(String value, String method) {
@@ -826,8 +924,8 @@ public final class MainActivity extends ComponentActivity {
 
     private void useDraft(String value, String method) {
         if (value.length() > StudyService.MAX_SOURCE) {
-            value = value.substring(0, StudyService.MAX_SOURCE);
-            notice("The source was shortened to 24,000 characters.");
+            notice("Too much text. Split the material and retry.");
+            return;
         }
         updateDraft(value, method);
         show(Screen.CAPTURE);
@@ -1051,6 +1149,14 @@ public final class MainActivity extends ComponentActivity {
         ui.add(content, quick, 11);
         ui.add(content, ui.action("Teach-Back", palette.tint, this::chooseTeach), 8);
 
+        ui.add(content,ui.action("Summary styles",palette.surface,this::summary),8);
+        ui.add(content,ui.action("Custom quiz",palette.surface,this::customQuiz),8);
+        ui.add(content,ui.action("Ask Study Buddy",palette.surface,()->{
+            thread=new JSONObject();
+            chatId=chatDraft=attachment="";
+            try { thread.put("lesson",lesson.optString("id")); } catch(JSONException e) { failure(e); }
+            show(Screen.BUDDY);
+        }),8);
         LinearLayout overview = ui.surface(palette.surface, palette.outline, 15);
         heading(overview, "Study notes", 0);
         paragraph(overview, lesson.optString("overview"), 7);
@@ -1418,13 +1524,13 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private StudyService.Access cloudAccess() {
-        return new StudyService.Access(serviceKey, model, proxyUrl, proxyToken);
+        return new StudyService.Access(proxyUrl, proxyToken);
     }
 
     private boolean hasCloud() {
-        if ((!proxyUrl.isEmpty() && !proxyToken.isEmpty()) || (proxyUrl.isEmpty() && !serviceKey.isEmpty())) return true;
+        if (!proxyUrl.isEmpty() && !proxyToken.isEmpty()) return true;
         new AlertDialog.Builder(this).setTitle("Connect study services")
-                .setMessage("Set up a Gemini connection for generation, transcription, and Teach-Back feedback.")
+                .setMessage("Enter your hosted service URL and access token to use cloud learning tools.")
                 .setNegativeButton("Later", null).setPositiveButton("Open settings", (dialog, button) -> {
                     settingsReturn = screen;
                     show(Screen.SETTINGS);
@@ -1460,12 +1566,6 @@ public final class MainActivity extends ComponentActivity {
         ui.add(box, server, 8);
         EditText token = secret("Service access token", proxyToken);
         ui.add(box, token, 7);
-        heading(box, "Personal demo connection", 16);
-        paragraph(box, "Leave the service address empty to use your own Gemini API key for this session.", 5);
-        EditText credential = secret("Gemini API key", serviceKey);
-        ui.add(box, credential, 8);
-        EditText selectedModel = ui.field("Gemini model ID", model, 1);
-        ui.add(box, selectedModel, 7);
         CheckBox remember = new CheckBox(this);
         remember.setText(R.string.remember_connection);
         remember.setTextColor(palette.text);
@@ -1476,24 +1576,23 @@ public final class MainActivity extends ComponentActivity {
         ui.add(content, ui.action("Test and save connection", palette.gold, () -> {
             String nextUrl = server.getText().toString().trim();
             String nextToken = token.getText().toString().trim();
-            String nextKey = credential.getText().toString().trim();
-            String nextModel = selectedModel.getText().toString().trim();
-            if ((!nextUrl.isEmpty() && (!StudyService.Access.validProxy(nextUrl) || nextToken.isEmpty()))
-                    || (nextUrl.isEmpty() && nextKey.isEmpty()) || !nextModel.matches("[a-zA-Z0-9._-]{1,80}")) {
-                notice("Enter an HTTPS service and token, or a Gemini API key and model ID.");
+            if(!proxyUrl.isEmpty() && !proxyUrl.equals(nextUrl) && !proxyToken.isEmpty() && nextToken.equals(proxyToken)) {
+                notice("Enter a new token for the new server.");
                 return;
             }
-            StudyService.Access access = new StudyService.Access(nextKey, nextModel, nextUrl, nextToken);
+            if(!StudyService.Access.validProxy(nextUrl) || nextToken.length()<24) {
+                notice("Enter your HTTPS service address and access token.");
+                return;
+            }
+            StudyService.Access access = new StudyService.Access(nextUrl,nextToken);
             boolean keep = remember.isChecked();
             run(StudyMotion.Work.CONNECTION, () -> {
                 service.testConnection(access);
                 return access;
             }, verified -> {
-                serviceKey = verified.key;
-                model = verified.model;
                 proxyUrl = verified.proxy;
                 proxyToken = verified.token;
-                preferences.edit().putString("model", model).putString("proxy", proxyUrl).apply();
+                preferences.edit().putString("proxy", proxyUrl).apply();
                 rememberConnection = false;
                 connectionStore.clear();
                 if (keep) {
@@ -1511,7 +1610,6 @@ public final class MainActivity extends ComponentActivity {
             });
         }), 13);
         ui.add(content, ui.action("Disconnect", palette.surface, () -> {
-            serviceKey = "";
             proxyToken = "";
             proxyUrl = "";
             rememberConnection = false;
@@ -1630,5 +1728,400 @@ public final class MainActivity extends ComponentActivity {
 
     private void notice(String message) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
+    private JSONObject contextFor(JSONObject parent) throws JSONException {
+        JSONObject data=new JSONObject().put("course",preferences.getString("profileCourse",""))
+                .put("goal",preferences.getString("profileGoal",""));
+        if(parent==null) return data;
+        JSONArray topics=new JSONArray();
+        for(JSONObject concept:LessonStore.orderedConcepts(parent)) {
+            String id=concept.optString("id");
+            topics.put(new JSONObject().put("title",concept.optString("title"))
+                    .put("score",LessonStore.mastery(parent,id))
+                    .put("mistake",LessonStore.progress(parent,id).optString("mistake")));
+        }
+        return data.put("source",parent.optString("source")).put("topics",topics);
+    }
+
+    private void references(LinearLayout parent,JSONObject output) {
+        int index=0;
+        for(JSONObject ref:LessonStore.items(output,"refs")) {
+            String url=ref.optString("url");
+            int n=++index;
+            if(StudyService.Access.validProxy(url.split("[?#]",2)[0]))
+                ui.add(parent,ui.action("["+n+"] "+ref.optString("title"),palette.surface,()->{
+                    try { startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url))); }
+                    catch(ActivityNotFoundException e) { notice("No browser available"); }
+                }),6);
+        }
+    }
+
+    private void summary() {
+        String[] modes={"Quick Revision","Detailed Explanation","Exam-Oriented Notes","Beginner-Friendly Explanation",
+                "Key Concepts","Formula Sheet","Web-Enhanced Summary"};
+        new AlertDialog.Builder(this).setTitle("Summary style").setItems(modes,(d,i)->{
+            if(!hasCloud()) return;
+            boolean web=i==6;
+            consent(modes[i],"Send notes, course, goal and topic progress to your service. "+
+                    (web?"A study query will also go to web search.":"Use only your material."),()->
+                run(StudyMotion.Work.GUIDE,()->service.task(cloudAccess(),"summary",
+                        contextFor(lesson).put("mode",modes[i]).put("web",web),null),output->{
+                    LinearLayout box=ui.surface(palette.background,Color.TRANSPARENT,18);
+                    ui.add(box,rich(output.optString("text")),0);
+                    references(box,output);
+                    ScrollView container=new ScrollView(this);
+                    container.addView(box);
+                    new AlertDialog.Builder(this).setTitle(modes[i]).setView(container)
+                        .setPositiveButton("Close",null).setNeutralButton("Copy",(a,b)->copy(output.optString("text"))).show();
+                }));
+        }).show();
+    }
+
+    private android.widget.Spinner options(LinearLayout box,String title,String... values) {
+        ui.add(box,ui.text(title,14,palette.secondary,true),9);
+        android.widget.Spinner picker=new android.widget.Spinner(this);
+        android.widget.ArrayAdapter<String> adapter=new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_item,values);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        picker.setAdapter(adapter);
+        picker.setMinimumHeight(ui.dp(48));
+        ui.add(box,picker,0);
+        return picker;
+    }
+
+    private CheckBox toggle(LinearLayout parent,String text) {
+        CheckBox item=new CheckBox(this);
+        item.setText(text);
+        item.setTextColor(palette.text);
+        item.setMinHeight(ui.dp(48));
+        ui.add(parent,item,3);
+        return item;
+    }
+
+    private void customQuiz() {
+        LinearLayout box=ui.surface(palette.background,Color.TRANSPARENT,16);
+        List<String> names=new ArrayList<>();
+        names.add("All topics");
+        for(JSONObject c:LessonStore.orderedConcepts(lesson)) names.add(c.optString("title"));
+        var topic=options(box,"Focus",names.toArray(new String[0]));
+        var type=options(box,"Question format","Mixed","MCQ","Multiple select","True or false","Fill in the blank",
+                "Matching","Short answer","Numerical","Assertion and reason","Case study","Application");
+        var level=options(box,"Difficulty","Adaptive","Easy","Medium","Hard");
+        var count=options(box,"Questions","5","1","2","3","4","6","7","8","9","10","11","12");
+        CheckBox timed=toggle(box,"60 seconds per question");
+        CheckBox exam=toggle(box,"Exam · save feedback until the end");
+        CheckBox web=toggle(box,"Include web sources");
+        paragraph(box,"Sends lesson notes, course, goal and topic progress to your service. Web mode also sends a search query.",6);
+        ScrollView container=new ScrollView(this);
+        container.addView(box);
+        new AlertDialog.Builder(this).setTitle("Custom quiz").setView(container).setNegativeButton("Cancel",null)
+            .setPositiveButton("Generate",(d,w)->{
+                if(!hasCloud()) return;
+                try {
+                    JSONObject data=contextFor(lesson).put("count",Integer.parseInt(count.getSelectedItem().toString()))
+                        .put("type",type.getSelectedItem()).put("difficulty",level.getSelectedItem()).put("web",web.isChecked());
+                    if(topic.getSelectedItemPosition()>0) data.put("topics",new JSONArray().put(data.getJSONArray("topics").get(topic.getSelectedItemPosition()-1)));
+                    run(StudyMotion.Work.GUIDE,()->service.task(cloudAccess(),"quiz",data,null),
+                        result->new Session(result,exam.isChecked(),timed.isChecked()).next());
+                } catch(JSONException e) { failure(e); }
+            }).show();
+    }
+
+    private final class Session {
+        final JSONObject result;
+        final boolean exam,timed;
+        final List<JSONObject> rows;
+        final List<String> review=new ArrayList<>();
+        final java.util.Map<String,int[]> scores=new java.util.LinkedHashMap<>();
+        int at,correct;
+        Session(JSONObject result,boolean exam,boolean timed) {
+            this.result=result;
+            this.exam=exam;
+            this.timed=timed;
+            rows=LessonStore.items(result,"rows");
+        }
+        void next() {
+            if(isDestroyed()||isFinishing()) return;
+            LinearLayout box=ui.surface(palette.background,Color.TRANSPARENT,16);
+            ScrollView frame=new ScrollView(MainActivity.this);
+            frame.addView(box);
+            AlertDialog.Builder builder=new AlertDialog.Builder(MainActivity.this).setView(frame);
+            if(at>=rows.size()) {
+                for(String topic:scores.keySet()) {
+                    int[] score=scores.get(topic);
+                    heading(box,topic+" · "+score[0]+"/"+score[1],10);
+                    paragraph(box,score[0]==score[1]?"Keep this topic fresh with spaced review.":"Review this concept in the map and try Teach-Back today.",4);
+                }
+                for(String note:review) paragraph(box,note,16);
+                references(box,result);
+                builder.setTitle(correct+" of "+rows.size()+" correct").setPositiveButton("Finish",(d,w)->show(Screen.LESSON))
+                    .setNeutralButton("More practice",(d,w)->customQuiz()).show();
+                return;
+            }
+            JSONObject q=rows.get(at);
+            String type=q.optString("type"),topic=q.optString("topic");
+            ui.add(box,ui.badge(type+" · "+q.optString("difficulty"),palette.tint,palette.text),0);
+            ui.add(box,rich(q.optString("prompt")),12);
+            JSONArray choices=q.optJSONArray("options"),keys=q.optJSONArray("answers");
+            if(choices==null||keys==null||keys.length()==0) { notice("Incomplete question. Try again."); return; }
+            List<CheckBox> picks=new ArrayList<>();
+            EditText field=ui.field("Your answer","",1);
+            if(choices.length()==0) ui.add(box,field,10);
+            for(int i=0;i<choices.length();i++) {
+                CheckBox pick=toggle(box,choices.optString(i));
+                picks.add(pick);
+                if(!"Multiple select".equals(type)) pick.setOnCheckedChangeListener((v,checked)->{
+                    if(checked) for(CheckBox other:picks) if(other!=v) other.setChecked(false);
+                });
+            }
+            AlertDialog dialog=builder.setTitle((at+1)+" / "+rows.size()+"  ·  "+topic)
+                .setPositiveButton("Submit",null).setNegativeButton("End quiz",(d,w)->show(Screen.LESSON)).show();
+            TextView clock=ui.text("",14,palette.accent,true);
+            if(timed) ui.add(box,clock,8);
+            Runnable submit=()->{
+                if(!dialog.isShowing()||isDestroyed()) return;
+                dialog.dismiss();
+                java.util.Set<String> expected=new java.util.HashSet<>(),given=new java.util.HashSet<>();
+                for(int i=0;i<keys.length();i++) expected.add(normal(keys.optString(i)));
+                for(CheckBox pick:picks) if(pick.isChecked()) given.add(normal(pick.getText().toString()));
+                String typed=normal(field.getText().toString());
+                boolean ok=choices.length()>0?expected.equals(given):expected.contains(typed);
+                if("Numerical".equals(type)) try {
+                    double actual=Double.parseDouble(typed),target=Double.parseDouble(keys.optString(0));
+                    ok=Math.abs(actual-target)<=1e-7*Math.max(1,Math.abs(target));
+                } catch(NumberFormatException e) { ok=false; }
+                String feedback=(ok?"Correct":"Review")+" · "+q.optString("prompt")+"\nYour answer: "+
+                    (choices.length()==0?typed:String.join(", ",given))+"\nAnswer: "+String.join(", ",expected)+
+                    "\n"+q.optString("explanation")+"\n"+(q.optInt("ref")==0?"Notes":"["+q.optInt("ref")+"]")+" · "+q.optString("quote");
+                for(JSONObject c:LessonStore.items(lesson,"concepts")) if(topic.equals(c.optString("title"))) {
+                    String id=c.optString("id");
+                    try {
+                        store.record(lesson,id,ok,null);
+                        if(!ok) {
+                            LessonStore.progress(lesson,id).put("mistake",feedback.substring(0,Math.min(800,feedback.length())));
+                            store.save();
+                        }
+                    } catch(Exception e) { failure(e); return; }
+                    break;
+                }
+                int[] score=scores.computeIfAbsent(topic,k->new int[2]);
+                score[1]++;
+                if(ok) { correct++; score[0]++; }
+                review.add(feedback);
+                at++;
+                if(exam) next();
+                else new AlertDialog.Builder(MainActivity.this).setMessage(feedback).setCancelable(false)
+                    .setPositiveButton(at==rows.size()?"Results":"Next",(d,w)->next()).show();
+            };
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->submit.run());
+            if(timed) {
+                android.os.CountDownTimer countdown=new android.os.CountDownTimer(60000,1000) {
+                    public void onTick(long left) { clock.setText(getString(R.string.seconds_left,(left+999)/1000)); }
+                    public void onFinish() { submit.run(); }
+                }.start();
+                dialog.setOnDismissListener(d->countdown.cancel());
+            }
+        }
+        String normal(String text) { return text.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+"," "); }
+    }
+
+    private String attachment="",chatId="",chatDraft="";
+    private JSONObject thread=new JSONObject();
+    private java.util.concurrent.Future<?> sending;
+    private int generation;
+    private boolean research;
+    private SharedPreferences chats() { return getSharedPreferences("conversations",MODE_PRIVATE); }
+    private void copy(String text) {
+        getSystemService(android.content.ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Study Buddy",text));
+        notice("Copied");
+    }
+    private TextView rich(String text) {
+        TextView view=ui.text(StudyText.format(text,palette),16,palette.text,false);
+        view.setTextIsSelectable(true);
+        return view;
+    }
+    private void openChat(String id) {
+        try {
+            thread=new JSONObject(chats().getString(id,"{}"));
+            chatId=id;
+            chatDraft="";
+            attachment=thread.optString("attachment");
+            research=false;
+            show(Screen.BUDDY);
+        } catch(JSONException e) { failure(e); }
+    }
+    private void history() {
+        List<String> ids=new ArrayList<>(chats().getAll().keySet());
+        ids.sort(java.util.Collections.reverseOrder());
+        if(ids.isEmpty()) { notice("No saved conversations"); return; }
+        String[] titles=new String[ids.size()];
+        for(int i=0;i<ids.size();i++) try {
+            titles[i]=new JSONObject(chats().getString(ids.get(i),"{}")).optString("title");
+        } catch(JSONException e) { titles[i]="Unreadable conversation"; }
+        new AlertDialog.Builder(this).setTitle("Conversations on this phone").setItems(titles,(d,i)->{
+            String id=ids.get(i);
+            new AlertDialog.Builder(this).setTitle(titles[i]).setPositiveButton("Open",(a,b)->openChat(id))
+                .setNegativeButton("Delete",(a,b)->{
+                    chats().edit().remove(id).apply();
+                    if(chatId.equals(id)) openChat("");
+                    else history();
+                }).show();
+        }).show();
+    }
+    private void attachLesson() {
+        List<JSONObject> library=store.lessons;
+        if(library.isEmpty()) { notice("Create a lesson in Capture first"); return; }
+        String[] titles=new String[library.size()];
+        for(int i=0;i<titles.length;i++) titles[i]=library.get(i).optString("title");
+        new AlertDialog.Builder(this).setTitle("Choose lesson").setItems(titles,(d,i)->{
+            attachment="";
+            try { thread.put("lesson",library.get(i).optString("id")); } catch(JSONException e) { failure(e); }
+            show(Screen.BUDDY);
+        }).show();
+    }
+    private void buddy() {
+        page("Study Buddy","Ask a question or connect a lesson.");
+        LinearLayout menu=ui.row();
+        ui.weight(menu,ui.action("+ New chat",palette.surface,()->openChat("")),0);
+        ui.weight(menu,ui.action("History",palette.surface,this::history),8);
+        ui.add(content,menu,12);
+        List<JSONObject> messages=LessonStore.items(thread,"history");
+        if(messages.isEmpty()) {
+            LinearLayout welcome=ui.surface(palette.tint,Color.TRANSPARENT,16);
+            heading(welcome,"What are you working on?",0);
+            String[] prompts={"Explain my notes with examples","Plan my exam revision","Help me understand my mistakes","Suggest an innovative project idea","Quiz me on this topic","Explain a concept step by step"};
+            String[] labels={"Explain notes","Exam plan","Review mistakes","Project ideas","Quiz me","Worked example"};
+            for(int i=0;i<labels.length;i+=2) {
+                LinearLayout pair=ui.row();
+                for(int k=i;k<i+2;k++) {
+                    String starter=prompts[k];
+                    ui.weight(pair,ui.action(labels[k],palette.surface,()->{
+                        chatDraft=starter;
+                        show(Screen.BUDDY);
+                        bottom();
+                    }),k==i?0:6);
+                }
+                ui.add(welcome,pair,6);
+            }
+            ui.add(content,welcome,14);
+        }
+        for(JSONObject message:messages) {
+            boolean user="user".equals(message.optString("role"));
+            LinearLayout card=ui.surface(user?palette.tint:palette.surface,palette.outline,14);
+            String text=message.optString("text");
+            ui.add(card,ui.text(user?"You":"Study Buddy",13,palette.accent,true),0);
+            ui.add(card,rich(text),6);
+            references(card,message);
+            if(!user) {
+                LinearLayout actions=ui.row();
+                ui.weight(actions,ui.action("Copy",palette.surface,()->copy(text)),0);
+                if(message==messages.get(messages.size()-1) && messages.size()>=2)
+                    ui.weight(actions,ui.action("Regenerate",palette.surface,()->ask(messages.get(messages.size()-2).optString("text"),true)),6);
+                ui.add(card,actions,10);
+            }
+            ui.add(content,card,12);
+        }
+        JSONObject parent=store.find(thread.optString("lesson"));
+        if(parent!=null || !attachment.isEmpty())
+            ui.add(content,ui.action((attachment.isEmpty()?parent.optString("title"):"Scanned pages")+"  ·  Remove",palette.tint,()->{
+                attachment=""; thread.remove("lesson"); thread.remove("attachment");
+                if(!chatId.isEmpty()) chats().edit().putString(chatId,thread.toString()).apply();
+                show(Screen.BUDDY);
+            }),12);
+        LinearLayout attach=ui.row();
+        ui.weight(attach,ui.action("+ Lesson",palette.surface,this::attachLesson),0);
+        ui.weight(attach,ui.action("+ Pages",palette.surface,this::scanOptions),6);
+        ui.add(content,attach,12);
+        if(!pages.list.isEmpty() && attachment.isEmpty()) ui.add(content,ui.action("Review open pages",palette.tint,()->{
+            attachToBuddy=true;
+            selectPage(pages.index);
+        }),8);
+        CheckBox web=toggle(content,"Research with web sources");
+        web.setChecked(research);
+        web.setOnCheckedChangeListener((v,checked)->research=checked);
+        EditText input=ui.field("Ask Study Buddy…",chatDraft,2);
+        watch(input,text->chatDraft=text);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4000)});
+        ui.add(content,input,5);
+        TextView send=ui.action("Send question  →",palette.gold,()->ask(chatDraft,false));
+        ui.add(content,send,8);
+        paragraph(content,proxyUrl.isEmpty()?"Offline · Connect a study service in Settings to send.":"Chats are saved on this phone. Check important answers against your notes.",8);
+        if(!messages.isEmpty() || !attachment.isEmpty() || parent!=null) bottom();
+    }
+
+    private void bottom() {
+        ScrollView target=scroll;
+        target.post(()->target.scrollTo(0,target.getChildAt(0).getHeight()));
+    }
+    private void stopReply() {
+        generation++;
+        if(sending!=null) {
+            sending.cancel(true);
+            service.cancel();
+            sending=null;
+        }
+    }
+    private void ask(String input,boolean regenerate) {
+        String question=input.trim();
+        if(question.isEmpty()) { notice("Add a question first"); return; }
+        if(!hasCloud()) return;
+        consent("Ask Study Buddy","Send this question, recent chat, attached material, course, goal and relevant progress to the hosted service."+
+                (research?" A search query will also be shared with web search.":""),()->{
+            try {
+                List<JSONObject> past=LessonStore.items(thread,"history");
+                if(regenerate) past=past.subList(0,past.size()-2);
+                JSONArray history=new JSONArray();
+                int chars=0;
+                for(int i=past.size()-1;i>=0 && history.length()<12;i--) {
+                    String text=past.get(i).optString("text");
+                    if((chars+=text.length())>36000) break;
+                    history.put(new JSONObject().put("role",past.get(i).optString("role")).put("text",text));
+                }
+                JSONArray ordered=new JSONArray();
+                for(int i=history.length()-1;i>=0;i--) ordered.put(history.get(i));
+                JSONObject data=contextFor(store.find(thread.optString("lesson"))).put("history",ordered)
+                    .put("question",question).put("web",research);
+                if(!attachment.isEmpty()) data.put("source",attachment);
+                JSONArray turns=new JSONArray(past);
+                turns.put(new JSONObject().put("role","user").put("text",question));
+                hideKeyboard();
+                content.removeAllViews();
+                heading(content,"Study Buddy",8);
+                ui.add(content,rich(question),12);
+                TextView partial=ui.text("Reading your question…",16,palette.text,false);
+                ui.add(content,ui.action("Stop generation",palette.tint,()->{stopReply();show(Screen.BUDDY);}),12);
+                ui.add(content,partial,14);
+                int ticket=++generation;
+                StudyService.Access access=cloudAccess();
+                sending=worker.submit(()->{
+                    try {
+                        JSONObject output=service.task(access,"chat",data,text->runOnUiThread(()->{
+                            if(ticket==generation) partial.setText(text);
+                        }));
+                        if(output.getString("text").trim().isEmpty()) throw new IOException("Empty reply. Try again.");
+                        turns.put(output.put("role","assistant"));
+                        runOnUiThread(()->{
+                            if(ticket!=generation || isDestroyed()) return;
+                            sending=null;
+                            try {
+                                if(chatId.isEmpty()) chatId=Long.toString(System.currentTimeMillis());
+                                if(!thread.has("title")) thread.put("title",question.substring(0,Math.min(70,question.length())));
+                                thread.put("history",turns).put("attachment",attachment);
+                                chats().edit().putString(chatId,thread.toString()).apply();
+                                chatDraft="";
+                                show(Screen.BUDDY);
+                            } catch(JSONException e) { failure(e); }
+                        });
+                    } catch(Exception e) {
+                        runOnUiThread(()->{
+                            if(ticket!=generation || isDestroyed()) return;
+                            sending=null;
+                            show(Screen.BUDDY);
+                            failure(e);
+                        });
+                    }
+                });
+            } catch(JSONException e) { failure(e); }
+        });
     }
 }

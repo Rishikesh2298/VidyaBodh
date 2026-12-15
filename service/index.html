@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/vidyabodh.svg"><title>VidyaBodh · Study service</title>
+<style>
+body{min-height:100svh;margin:0;background:#fff9ec;color:#30251d;display:grid;place-items:center;font:1rem/1.55 system-ui,sans-serif}
+main{max-width:32rem;padding:2rem}header{display:flex;align-items:center;gap:.7rem;font-weight:700;font-size:1.25rem}
+h1{font: bold clamp(2.4rem,7vw,3.8rem)/1.05 Georgia,serif;letter-spacing:-.045em;margin:2.5rem 0 1.3rem}
+p{color:#685444}output{display:inline-block;padding:.5em 1em;border-radius:2em;background:#fce4d2;font-weight:600}
+output.ok{background:#e2f2e8;color:#245942}a{color:#923610;font-weight:600}
+</style>
+<main><header><img src="/vidyabodh.svg" width="152" height="152" style="border-radius:24px" alt="VidyaBodh"></header>
+<h1>From information<br>to understanding.</h1>
+<output role="status">Checking service…</output>
+<p>This is the connection service for the VidyaBodh Android app. Open the app to scan notes, create a study guide or talk to Study Buddy.</p>
+<a href="/health">Service health</a></main>
+<script>
+const statusLabel=document.querySelector('output');
+fetch('/health',{cache:'no-store'}).then(r=>r.json()).then(data=>{
+if(data.status!=='ok') throw Error()
+statusLabel.className='ok';statusLabel.textContent='● Study service online'
+}).catch(()=>statusLabel.textContent='Service unavailable · Try again later')
+</script>
+</html>

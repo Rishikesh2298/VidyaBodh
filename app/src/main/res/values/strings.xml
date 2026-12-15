@@ -1,3 +1,4 @@
 <resources>
     <string name="remember_connection">Remember this connection on this phone</string>
+    <string name="seconds_left">%1$d seconds left</string>
 </resources>

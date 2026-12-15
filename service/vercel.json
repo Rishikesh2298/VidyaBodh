@@ -1,0 +1,8 @@
+{
+  "functions": { "api/index.mjs": { "maxDuration": 100 } },
+  "rewrites": [
+    { "source": "/health", "destination": "/api/index?route=health" },
+    { "source": "/v1/study", "destination": "/api/index?route=v1/study" },
+    { "source": "/v2/learn", "destination": "/api/index?route=v2/learn" }
+  ]
+}

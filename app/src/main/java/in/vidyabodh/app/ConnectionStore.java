@@ -24,7 +24,7 @@ final class ConnectionStore {
         this.preferences = preferences;
     }
 
-    StudyService.Access restore(String model, String proxy) {
+    StudyService.Access restore(String proxy) {
         String record = preferences.getString(RECORD, "");
         if (record.isEmpty()) return null;
         try {
@@ -34,7 +34,11 @@ final class ConnectionStore {
                     Base64.decode(values[0], Base64.NO_WRAP)));
             byte[] plain = cipher.doFinal(Base64.decode(values[1], Base64.NO_WRAP));
             JSONObject stored = new JSONObject(new String(plain, StandardCharsets.UTF_8));
-            return new StudyService.Access(stored.optString("key"), model, proxy, stored.optString("token"));
+            if(proxy.isEmpty() || stored.optString("token").isEmpty() || !proxy.equals(stored.optString("host",proxy))) {
+                clear();
+                return null;
+            }
+            return new StudyService.Access(proxy, stored.optString("token"));
         } catch (Exception error) {
             clear();
             return null;
@@ -44,8 +48,8 @@ final class ConnectionStore {
     void remember(StudyService.Access access) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, secret(true));
-        byte[] plain = new JSONObject().put("key", access.proxy.isEmpty() ? access.key : "")
-                .put("token", access.proxy.isEmpty() ? "" : access.token).toString().getBytes(StandardCharsets.UTF_8);
+        byte[] plain = new JSONObject().put("host", access.proxy)
+                .put("token", access.token).toString().getBytes(StandardCharsets.UTF_8);
         String record = Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP) + "."
                 + Base64.encodeToString(cipher.doFinal(plain), Base64.NO_WRAP);
         preferences.edit().putString(RECORD, record).apply();

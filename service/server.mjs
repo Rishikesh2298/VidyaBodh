@@ -1,3 +1,5 @@
+import { learn } from './learning.mjs'
+import { provider } from './provider.mjs'
 import { timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
@@ -50,22 +52,26 @@ async function readRequest(request, limit) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-export function createStudyServer({ apiKey, token, model, fetchUpstream = fetch }) {
-  if (!apiKey || typeof token !== 'string' || token.length < 24 || !/^[\w.-]{1,80}$/.test(model ?? '')) {
+export function createStudyServer({ apiKey, token, model, fastModel, searchKey, fetchUpstream = fetch }) {
+  if ((fastModel && !/^[\w.-]{1,80}$/.test(fastModel)) || !apiKey || typeof token !== 'string' || token.length < 24 || !/^[\w.-]{1,80}$/.test(model ?? '')) {
     throw new Error('Set GEMINI_API_KEY, VIDYABODH_ACCESS_TOKEN (24+ characters), and a valid GEMINI_MODEL.')
   }
   const upstream = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent'
+  const usage=new Map()
+  const tokens=token.split(',').map(t=>t.trim())
+  if(tokens.some(t=>t.length<24)) throw new Error('Invalid access token')
   let activeRequests = 0
   return createServer({ requestTimeout: 30_000, headersTimeout: 15_000 }, async (request, response) => {
     if (request.method === 'GET' && request.url === '/health') {
       reply(response, 200, { status: 'ok' })
       return
     }
-    if (request.method !== 'POST' || request.url !== '/v1/study') {
+    if (request.method !== 'POST' || !['/v1/study','/v2/learn'].includes(request.url)) {
       reply(response, 404, { error: 'Route not found' })
       return
     }
-    if (!authorized(request.headers.authorization, token)) {
+    const user=tokens.findIndex(t=>authorized(request.headers.authorization,t))
+    if (user<0) {
       reply(response, 401, { error: 'Invalid access token' })
       return
     }
@@ -73,10 +79,13 @@ export function createStudyServer({ apiKey, token, model, fetchUpstream = fetch 
       reply(response, 413, { error: 'Request is too large' })
       return
     }
-    if (activeRequests >= 4) {
+    const now=Date.now()
+    const recent=(usage.get(user)??[]).filter(t=>now-t<86400000)
+    if (activeRequests >= 4 || recent.length>=120 || recent.filter(t=>now-t<60000).length>=10) {
       reply(response, 429, { error: 'Service is busy' })
       return
     }
+    usage.set(user,[...recent,now])
     activeRequests++
     try {
       let body
@@ -88,6 +97,21 @@ export function createStudyServer({ apiKey, token, model, fetchUpstream = fetch 
       }
       if (body === null) {
         reply(response, 413, { error: 'Request is too large' })
+        return
+      }
+      if(request.url==='/v2/learn') {
+        const control=new AbortController()
+        response.on('close',()=>control.abort())
+        const client=provider({apiKey,model,fastModel,searchKey,fetchUpstream,signal:AbortSignal.any([control.signal,AbortSignal.timeout(90000)])})
+        const stream=body.stream===true ? async (system,data)=>{
+          await client.stream(system,data,part=>{
+            if(!response.headersSent) response.writeHead(200,{'Content-Type':'application/x-ndjson','Cache-Control':'no-store','X-Accel-Buffering':'no'})
+            response.write(JSON.stringify(part)+'\n')
+          })
+          response.end()
+        }:null
+        const output=await learn(body,client.generate,client.search,stream)
+        if(output) reply(response,200,output)
         return
       }
       const contents = validatedContents(body)
@@ -112,8 +136,11 @@ export function createStudyServer({ apiKey, token, model, fetchUpstream = fetch 
         return
       }
       reply(response, 200, await result.json())
-    } catch {
-      reply(response, 502, { error: 'Study processing service is unavailable' })
+    } catch (error) {
+      if(response.headersSent) { response.end(); return }
+      const status=[400,422,424,429,503].includes(error.status)?error.status:502
+      console.warn('Study request failed',status)
+      reply(response, status, { error: 'Study processing service is unavailable' })
     } finally {
       activeRequests--
     }
@@ -125,7 +152,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const server = createStudyServer({
     apiKey: process.env.GEMINI_API_KEY,
     token: process.env.VIDYABODH_ACCESS_TOKEN,
-    model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+    model: process.env.GEMINI_MODEL,
+    fastModel: process.env.GEMINI_FAST_MODEL,
+    searchKey: process.env.BRAVE_SEARCH_API_KEY,
   })
   server.listen(port, '0.0.0.0', () => process.stdout.write('VidyaBodh service listening on port ' + port + '\n'))
 }

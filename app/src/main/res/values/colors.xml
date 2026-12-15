@@ -2,4 +2,5 @@
     <color name="brand_gold">#FFD45B</color>
     <color name="canvas_light">#FFF9EC</color>
     <color name="canvas_dark">#201913</color>
+    <color name="brand_paper">#FCF5ED</color>
 </resources>
