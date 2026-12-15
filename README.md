@@ -2,6 +2,14 @@
 
 VidyaBodh is an Android study companion that turns class notes, whiteboard photos, and lecture recordings into material students can review and practise. It was built to help students move from collecting notes to finding what they understand, what they missed, and what to study next.
 
+## What's new in 1.1
+
+- A negative-space spark logo, a themed Android launcher icon, and a short animated intro.
+- Distinct icons for Home, Capture, Library, and Revision. The active tab indicator slides between sections, and buttons respond with a small press animation.
+- A local profile for your display name, class or course, and study goal. Your display name personalises the Home greeting.
+- **System default**, **Light mode**, and **Dark mode** under **Settings → Appearance**.
+- Task-specific mascot animations for page scanning, audio transcription, study-guide generation, and Teach-Back feedback.
+
 ## What you can do
 
 | Feature | How it helps |
@@ -61,4 +69,4 @@ Set these credentials in the hosting platform’s secret settings or your local 
 - **Study engine** — links quiz results with concept prerequisites and an on-device revision schedule.
 - **Cloud processing** — sends the selected text or recording when you confirm a cloud action. The optional proxy authenticates requests and forwards them to Gemini.
 
-Photos are processed on the phone for OCR. Saved lessons, progress, and lecture audio stay in app-private storage. Cross-device accounts and sync are outside the current prototype. OCR and speech recognition results can be edited before they become part of a lesson.
+Photos are processed on the phone for OCR. Profile details, saved lessons, progress, and lecture audio stay in app-private storage. Cross-device accounts and sync are outside the current prototype. OCR and speech recognition results can be edited before they become part of a lesson.
