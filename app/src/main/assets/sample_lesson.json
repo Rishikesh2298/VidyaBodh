@@ -1,0 +1,18 @@
+{
+  "title": "Photosynthesis",
+  "subject": "Biology",
+  "overview": "Plants use light energy to make glucose from carbon dioxide and water. Chlorophyll captures light, oxygen is released, and glucose stores energy the plant can use later.",
+  "source": "Photosynthesis takes place mainly in chloroplasts. Chlorophyll absorbs sunlight. Plants take in water through roots and carbon dioxide through openings called stomata. Light energy is used to build glucose from carbon dioxide and water, and oxygen is released. Glucose stores chemical energy and can be used in respiration or converted into starch.",
+  "concepts": [
+    {"id":"light","title":"Light absorption","explanation":"Chlorophyll in chloroplasts absorbs the light energy that drives photosynthesis.","sourceQuote":"Chlorophyll absorbs sunlight.","prerequisites":[]},
+    {"id":"inputs","title":"Water and carbon dioxide","explanation":"Roots take in water, while carbon dioxide enters the leaf through stomata.","sourceQuote":"Plants take in water through roots and carbon dioxide through openings called stomata.","prerequisites":[]},
+    {"id":"sugars","title":"Glucose production","explanation":"Plants use captured light energy to turn water and carbon dioxide into glucose, releasing oxygen along the way.","sourceQuote":"Light energy is used to build glucose from carbon dioxide and water, and oxygen is released.","prerequisites":["light","inputs"]},
+    {"id":"storage","title":"Energy storage","explanation":"Glucose stores chemical energy. Plants can release that energy during respiration or convert glucose into starch for storage.","sourceQuote":"Glucose stores chemical energy and can be used in respiration or converted into starch.","prerequisites":["sugars"]}
+  ],
+  "quiz": [
+    {"conceptId":"sugars","prompt":"Which materials does a plant use to build glucose during photosynthesis?","choices":["Water and carbon dioxide","Water and oxygen","Oxygen and starch","Chlorophyll and oxygen"],"answer":0,"explanation":"Water and carbon dioxide are the inputs. Light supplies the energy and oxygen is released."},
+    {"conceptId":"light","prompt":"Which substance absorbs light energy in chloroplasts?","choices":["Starch","Glucose","Chlorophyll","Carbon dioxide"],"answer":2,"explanation":"Chlorophyll is the pigment that absorbs light."},
+    {"conceptId":"inputs","prompt":"Where does carbon dioxide usually enter a leaf?","choices":["Through the roots","Through the stomata","Through the flower petals","Through the chlorophyll"],"answer":1,"explanation":"Stomata are small openings in the leaf that allow gas exchange."},
+    {"conceptId":"storage","prompt":"What can a plant convert glucose into for later use?","choices":["Oxygen","Carbon dioxide","Chlorophyll","Starch"],"answer":3,"explanation":"Plants can convert glucose into starch to store energy."}
+  ]
+}
